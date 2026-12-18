@@ -114,10 +114,10 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-3">
-      <div className="space-y-2">
-        <h2 className="mb-3 text-sm font-semibold text-neutral-400">PDF & Document Suite</h2>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-1">
+    <div className="tools-layout">
+      <div className="tool-sidebar space-y-3">
+        <h2 className="tool-sidebar-heading">PDF & Document Suite</h2>
+        <div className="tool-list">
           {TOOLS.map((t) => {
             const Icon = t.icon;
             const active = activeTool === t.id;
@@ -127,24 +127,24 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 whileTap={{ scale: 0.98 }}
                 type="button"
                 onClick={() => selectTool(t.id)}
-                className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-colors ${
+                className={`tool-item flex items-center gap-4 rounded-xl border text-left transition-colors ${
                   active
-                    ? 'border-[#0F7B5F] bg-[#E6F2EE]/70 dark:border-[#0F7B5F] dark:bg-[#1E1A18]'
-                    : 'border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-[#1D1D1D] dark:hover:border-neutral-700'
+                    ? 'border-[var(--brand)] bg-[var(--brand-soft)]/70 dark:border-[var(--brand)] dark:bg-[var(--brand-soft)]'
+                    : 'border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-[var(--surface)] dark:hover:border-neutral-700'
                 }`}
               >
                 <div
                   className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
                     active
-                      ? 'bg-[#0F7B5F] text-white'
-                      : 'bg-[#E6F2EE] text-[#0F7B5F] dark:bg-neutral-800'
+                      ? 'bg-[var(--brand)] text-white'
+                      : 'bg-[var(--brand-soft)] text-[var(--brand-ink)] dark:bg-neutral-800'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold">{t.label}</p>
-                  <p className="mt-0.5 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400">
+                  <p className="tool-item-title">{t.label}</p>
+                  <p className="tool-item-description">
                     {t.desc}
                   </p>
                 </div>
@@ -154,20 +154,20 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
         </div>
       </div>
 
-      <div className="space-y-5 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[#1D1D1D] lg:col-span-2">
+      <div className="tool-workspace space-y-6 rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[var(--surface)]">
         <div>
-          <h3 className="text-base font-semibold">
+          <h3 className="tool-workspace-title">
             {TOOLS.find((t) => t.id === activeTool)?.label}
           </h3>
-          <p className="mt-0.5 text-xs text-neutral-500 dark:text-neutral-400">
+          <p className="tool-workspace-description">
             {TOOLS.find((t) => t.id === activeTool)?.desc}
           </p>
         </div>
 
         {/* File input area */}
         {activeTool === 'img2pdf' ? (
-          <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 p-6 text-center hover:border-[#0F7B5F] dark:border-neutral-700">
-            <FileUp className="h-6 w-6 text-[#0F7B5F]" />
+          <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 p-6 text-center hover:border-[var(--brand)] dark:border-neutral-700">
+            <FileUp className="h-6 w-6 text-[var(--brand-ink)]" />
             <span className="mt-2 text-xs font-medium">
               {multiFiles.length > 0
                 ? `${multiFiles.length} image(s) selected`
@@ -183,8 +183,8 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
           </label>
         ) : activeTool === 'compare' ? (
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 p-4 text-center hover:border-[#0F7B5F] dark:border-neutral-700">
-              <FileUp className="h-5 w-5 text-[#0F7B5F]" />
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 p-4 text-center hover:border-[var(--brand)] dark:border-neutral-700">
+              <FileUp className="h-5 w-5 text-[var(--brand-ink)]" />
               <span className="mt-1.5 text-xs font-medium truncate max-w-full">
                 {file ? file.name : 'Original file (A)'}
               </span>
@@ -195,8 +195,8 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 onChange={(e) => setFile(e.target.files?.[0] || null)}
               />
             </label>
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 p-4 text-center hover:border-[#0F7B5F] dark:border-neutral-700">
-              <FileUp className="h-5 w-5 text-[#0F7B5F]" />
+            <label className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 p-4 text-center hover:border-[var(--brand)] dark:border-neutral-700">
+              <FileUp className="h-5 w-5 text-[var(--brand-ink)]" />
               <span className="mt-1.5 text-xs font-medium truncate max-w-full">
                 {fileB ? fileB.name : 'Updated file (B)'}
               </span>
@@ -209,14 +209,14 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
             </label>
           </div>
         ) : (
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-dashed border-neutral-300 px-4 py-4 hover:border-[#0F7B5F] dark:border-neutral-700">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-dashed border-neutral-300 px-4 py-4 hover:border-[var(--brand)] dark:border-neutral-700">
             <div className="flex items-center gap-3 min-w-0">
-              <FileUp className="h-5 w-5 shrink-0 text-[#0F7B5F]" />
+              <FileUp className="h-5 w-5 shrink-0 text-[var(--brand-ink)]" />
               <span className="truncate text-xs font-medium">
                 {file ? `${file.name} (${formatBytes(file.size)})` : 'Choose PDF file (up to 100 MB)'}
               </span>
             </div>
-            <span className="shrink-0 rounded-lg bg-[#E6F2EE] px-3 py-1 text-xs font-medium text-[#0B5E49] dark:bg-neutral-800 dark:text-[#0F7B5F]">
+            <span className="shrink-0 rounded-lg bg-[var(--brand-soft)] px-3 py-1 text-xs font-medium text-[var(--brand-ink)] dark:bg-neutral-800 dark:text-[var(--brand-ink)]">
               Browse
             </span>
             <input
@@ -230,13 +230,13 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
 
         {/* Tool-specific controls */}
         {activeTool === 'redact' && (
-          <div className="space-y-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[#141414]">
+          <div className="space-y-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[var(--raised)]">
             <label className="flex items-center gap-2 font-medium">
               <input
                 type="checkbox"
                 checked={stripMeta}
                 onChange={(e) => setStripMeta(e.target.checked)}
-                className="accent-[#0F7B5F]"
+                className="accent-[var(--brand)]"
               />
               Strip hidden author, device & XMP metadata
             </label>
@@ -249,14 +249,14 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 value={customTerms}
                 onChange={(e) => setCustomTerms(e.target.value)}
                 placeholder="e.g. John Doe, Secret Project, 12345"
-                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F7B5F] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[var(--brand)] dark:border-neutral-800 dark:bg-[var(--surface)]"
               />
             </div>
           </div>
         )}
 
         {(activeTool === 'split' || activeTool === 'rotate') && (
-          <div className="grid gap-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[#141414] sm:grid-cols-2">
+          <div className="grid gap-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[var(--raised)] sm:grid-cols-2">
             <div className="space-y-1">
               <label className="block text-neutral-500 dark:text-neutral-400">
                 Pages (e.g. &quot;1-3, 5&quot; or &quot;all&quot;)
@@ -266,7 +266,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 value={pagesSpec}
                 onChange={(e) => setPagesSpec(e.target.value)}
                 placeholder="all"
-                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F7B5F] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[var(--brand)] dark:border-neutral-800 dark:bg-[var(--surface)]"
               />
             </div>
             {activeTool === 'rotate' && (
@@ -275,7 +275,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 <select
                   value={rotateAngle}
                   onChange={(e) => setRotateAngle(Number(e.target.value))}
-                  className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none dark:border-neutral-800 dark:bg-[#1D1D1D]"
+                  className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none dark:border-neutral-800 dark:bg-[var(--surface)]"
                 >
                   <option value={90}>90° Clockwise</option>
                   <option value={180}>180° Flip</option>
@@ -287,14 +287,14 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
         )}
 
         {activeTool === 'watermark' && (
-          <div className="grid gap-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[#141414] sm:grid-cols-2">
+          <div className="grid gap-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[var(--raised)] sm:grid-cols-2">
             <div className="space-y-1">
               <label className="block text-neutral-500 dark:text-neutral-400">Watermark text</label>
               <input
                 type="text"
                 value={watermarkText}
                 onChange={(e) => setWatermarkText(e.target.value)}
-                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F7B5F] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+                className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[var(--brand)] dark:border-neutral-800 dark:bg-[var(--surface)]"
               />
             </div>
             <div className="space-y-1">
@@ -308,34 +308,34 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 step={0.05}
                 value={watermarkOpacity}
                 onChange={(e) => setWatermarkOpacity(Number(e.target.value))}
-                className="mt-2 w-full accent-[#0F7B5F]"
+                className="mt-2 w-full accent-[var(--brand)]"
               />
             </div>
           </div>
         )}
 
         {activeTool === 'numbers' && (
-          <div className="rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[#141414]">
+          <div className="rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[var(--raised)]">
             <label className="block text-neutral-500 dark:text-neutral-400">Start numbering at</label>
             <input
               type="number"
               min={1}
               value={startPageNum}
               onChange={(e) => setStartPageNum(Number(e.target.value))}
-              className="mt-1 w-32 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F7B5F] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+              className="mt-1 w-32 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[var(--brand)] dark:border-neutral-800 dark:bg-[var(--surface)]"
             />
           </div>
         )}
 
         {activeTool === 'protect' && (
-          <div className="space-y-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[#141414]">
+          <div className="space-y-3 rounded-xl bg-neutral-50 p-4 text-xs dark:bg-[var(--raised)]">
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setProtectMode('protect')}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium ${
                   protectMode === 'protect'
-                    ? 'bg-[#0F7B5F] text-white'
+                    ? 'bg-[var(--brand)] text-white'
                     : 'border border-neutral-200 dark:border-neutral-800'
                 }`}
               >
@@ -347,7 +347,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 onClick={() => setProtectMode('unlock')}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium ${
                   protectMode === 'unlock'
-                    ? 'bg-[#0F7B5F] text-white'
+                    ? 'bg-[var(--brand)] text-white'
                     : 'border border-neutral-200 dark:border-neutral-800'
                 }`}
               >
@@ -360,7 +360,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
               value={pdfPassword}
               onChange={(e) => setPdfPassword(e.target.value)}
               placeholder={protectMode === 'protect' ? 'Set new PDF password…' : 'Enter current PDF password…'}
-              className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[#0F7B5F] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+              className="w-full rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs outline-none focus:border-[var(--brand)] dark:border-neutral-800 dark:bg-[var(--surface)]"
             />
           </div>
         )}
@@ -377,14 +377,14 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
           type="button"
           disabled={loading}
           onClick={handleRun}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F7B5F] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0B5E49] disabled:opacity-60"
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand)] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-60"
         >
           {loading && <Loader2 className="h-4 w-4 animate-spin" />}
           {loading ? 'Processing…' : `Run ${TOOLS.find((t) => t.id === activeTool)?.label}`}
         </motion.button>
 
         {diffResult && (
-          <div className="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4 dark:border-neutral-800 dark:bg-[#141414]">
+          <div className="space-y-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4 dark:border-neutral-800 dark:bg-[var(--raised)]">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 text-emerald-500" />
@@ -395,7 +395,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 <span className="text-red-400">-{diffResult.removed_lines} removed</span>
               </div>
             </div>
-            <div className="max-h-64 overflow-y-auto rounded-lg border border-neutral-200 bg-white p-2 font-mono text-[11px] dark:border-neutral-800 dark:bg-[#1D1D1D]">
+            <div className="max-h-64 overflow-y-auto rounded-lg border border-neutral-200 bg-white p-2 font-mono text-[11px] dark:border-neutral-800 dark:bg-[var(--surface)]">
               {diffResult.diff.length === 0 ? (
                 <p className="p-2 text-neutral-500">No text differences found.</p>
               ) : (
@@ -408,7 +408,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                         : line.kind === 'del'
                         ? 'bg-red-500/15 text-red-400'
                         : line.kind === 'hunk'
-                        ? 'text-[#0F7B5F]'
+                        ? 'text-[var(--brand-ink)]'
                         : 'text-neutral-500'
                     }`}
                   >

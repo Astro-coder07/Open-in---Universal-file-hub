@@ -149,16 +149,16 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
   }
 
   return (
-    <div className="grid items-start gap-6 lg:grid-cols-3">
-      <div className="space-y-3 lg:col-span-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="editor-workspace">
+      <div className="editor-document">
+        <div className="editor-toolbar">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold">
+            <h2 className="editor-title">
               {activeFileName && activeFileName !== 'document'
                 ? `Editing: ${activeFileName}`
                 : 'Document Editor'}
             </h2>
-            <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[#E6F2EE] px-2.5 py-1 text-xs font-medium text-[#0B5E49] transition-transform active:scale-95 hover:bg-[#D5EAE3] dark:bg-neutral-800 dark:text-[#0F7B5F]">
+            <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--brand-soft)] px-2.5 py-1 text-xs font-medium text-[var(--brand-ink)] transition-transform active:scale-95 hover:bg-[var(--brand-soft)] dark:bg-neutral-800 dark:text-[var(--brand-ink)]">
               {uploadingFile ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
@@ -175,14 +175,14 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
             </label>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
+          <div className="editor-actions">
             {['rewrite', 'summarize', 'translate', 'explain'].map((act) => (
               <button
                 key={act}
                 type="button"
                 disabled={loading}
                 onClick={() => runAction(act)}
-                className="rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium capitalize transition-transform active:scale-95 hover:border-[#0F7B5F] hover:text-[#0B5E49] dark:border-neutral-800 dark:bg-[#1D1D1D] dark:hover:border-[#0F7B5F]"
+                className="rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium capitalize transition-transform active:scale-95 hover:border-[var(--brand)] hover:text-[var(--brand-ink)] dark:border-neutral-800 dark:bg-[var(--surface)] dark:hover:border-[var(--brand)]"
               >
                 {act}
               </button>
@@ -190,7 +190,7 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
             <button
               type="button"
               onClick={toggleReadAloud}
-              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium transition-transform active:scale-95 hover:border-[#0F7B5F] hover:text-[#0B5E49] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+              className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium transition-transform active:scale-95 hover:border-[var(--brand)] hover:text-[var(--brand-ink)] dark:border-neutral-800 dark:bg-[var(--surface)]"
             >
               {speaking ? <Square className="h-3 w-3" /> : <Volume2 className="h-3.5 w-3.5" />}
               {speaking ? 'Stop' : 'Read Aloud'}
@@ -203,7 +203,8 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
           value={content}
           onSelect={handleSelect}
           onChange={(e) => setContent(e.target.value)}
-          className="h-[440px] w-full resize-none rounded-xl border border-neutral-200 bg-white p-4 text-sm leading-relaxed outline-none focus:border-[#0F7B5F] dark:border-neutral-800 dark:bg-[#1D1D1D]"
+          aria-label="Document content"
+          className="editor-canvas rounded-xl border border-neutral-200 bg-white outline-none focus:border-[var(--brand)] dark:border-neutral-800 dark:bg-[var(--surface)]"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -212,7 +213,7 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
               {content.trim() ? content.trim().split(/\s+/).length : 0} words · {content.length} chars
             </span>
             {selectedText && (
-              <span className="text-[#0F7B5F]">
+              <span className="text-[var(--brand-ink)]">
                 ({selectedText.length} selected)
               </span>
             )}
@@ -223,7 +224,7 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1500);
               }}
-              className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2 py-0.5 hover:border-[#0F7B5F] dark:border-neutral-800"
+              className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2 py-0.5 hover:border-[var(--brand)] dark:border-neutral-800"
             >
               <Copy className="h-3 w-3" />
               {copied ? 'Copied' : 'Copy'}
@@ -243,7 +244,7 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
                 type="button"
                 disabled={Boolean(exporting)}
                 onClick={() => handleExport(fmt.id)}
-                className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium transition-transform active:scale-95 hover:border-[#0F7B5F] hover:text-[#0B5E49] disabled:opacity-50 dark:border-neutral-800 dark:bg-[#1D1D1D]"
+                className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1 text-xs font-medium transition-transform active:scale-95 hover:border-[var(--brand)] hover:text-[var(--brand-ink)] disabled:opacity-50 dark:border-neutral-800 dark:bg-[var(--surface)]"
               >
                 {exporting === fmt.id ? (
                   <Loader2 className="h-3 w-3 animate-spin" />
@@ -257,15 +258,15 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
         </div>
       </div>
 
-      <div className="flex h-[540px] flex-col justify-between gap-3 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-[#1D1D1D]">
+      <div className="editor-assist rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[var(--surface)]">
         <div className="flex min-h-0 flex-1 flex-col gap-3">
-          <h3 className="shrink-0 text-sm font-semibold">AI Assist</h3>
+          <h3 className="editor-title shrink-0">AI Assist</h3>
 
           {!apiKey && (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="w-full shrink-0 rounded-xl border border-dashed border-neutral-300 p-3 text-left text-xs text-neutral-600 hover:border-[#0F7B5F] dark:border-neutral-700 dark:text-neutral-400"
+              className="w-full shrink-0 rounded-xl border border-dashed border-neutral-300 p-3 text-left text-xs text-neutral-600 hover:border-[var(--brand)] dark:border-neutral-700 dark:text-neutral-400"
             >
               Add your AI key in AI Settings to enable suggestions.
             </button>
@@ -319,7 +320,7 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
                 <button
                   type="button"
                   onClick={acceptSuggestion}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[var(--brand)] py-1.5 text-xs font-medium text-white hover:bg-[var(--brand-hover)]"
                 >
                   <Check className="h-3.5 w-3.5" />
                   Accept
@@ -352,12 +353,12 @@ export default function EditorAIPanel({ provider, apiKey, allKeys = {}, initialC
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
             placeholder="Ask or draft with AI…"
-            className="flex-1 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs outline-none focus:border-[#0F7B5F] dark:border-neutral-700 dark:bg-[#141414]"
+            className="flex-1 rounded-xl border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs outline-none focus:border-[var(--brand)] dark:border-neutral-700 dark:bg-[var(--raised)]"
           />
           <button
             type="submit"
             disabled={loading || !question.trim()}
-            className="rounded-xl bg-emerald-600 p-2 text-white hover:bg-emerald-700 disabled:opacity-50"
+            className="rounded-xl bg-[var(--brand)] p-2 text-white hover:bg-[var(--brand-hover)] disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
           </button>

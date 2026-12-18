@@ -32,6 +32,7 @@ from .pdf_tools import (
 
 # Simple in-memory per-IP rate limiter
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
+_background_slots = asyncio.Semaphore(1)
 
 
 async def _cleanup_loop() -> None:
@@ -167,6 +168,31 @@ async def download_job(job_id: str):
     if not job or job.status != "done" or not job.result_path or not os.path.exists(job.result_path):
         raise HTTPException(status_code=404, detail="Result not ready or expired.")
     return FileResponse(path=job.result_path, filename=job.result_name)
+
+
+@app.get("/files/{file_id}/download")
+async def download_uploaded_file(file_id: str):
+    src = job_manager.get_file(file_id)
+    if not src or not os.path.exists(src.path):
+        raise HTTPException(status_code=404, detail="File is no longer available.")
+    return FileResponse(path=src.path, filename=src.name)
+
+
+@app.get("/files/{file_id}/pdf-page/{page}")
+async def view_pdf_page(file_id: str, page: int, zoom: float = 1.0):
+    from fastapi.responses import Response
+    from .media_workflows import render_pdf_page
+
+    src = job_manager.get_file(file_id)
+    if not src or not os.path.exists(src.path):
+        raise HTTPException(status_code=404, detail="File is no longer available.")
+    if src.file_type != "pdf":
+        raise HTTPException(status_code=415, detail="Choose a PDF file.")
+    try:
+        image, count = await asyncio.to_thread(render_pdf_page, src.path, page, zoom)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(image, media_type="image/png", headers={"X-Page-Count": str(count)})
 
 
 @app.get("/files/{file_id}/text")
@@ -414,6 +440,78 @@ async def api_compare_documents(file_a: UploadFile = File(...), file_b: UploadFi
         return compare_documents(data_a, type_a, data_b, type_b)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Comparison failed: {exc}") from exc
+
+
+@app.post("/pdf/pages/preview")
+async def preview_pdf_pages(file: UploadFile = File(...)):
+    from .media_workflows import pdf_previews
+
+    data, _ = await _read_pdf_upload(file)
+    try:
+        return {"pages": await asyncio.to_thread(pdf_previews, data)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/pdf/pages/arrange")
+async def arrange_pdf_pages(file: UploadFile = File(...), order: str = Form(...)):
+    from .media_workflows import arrange_pdf
+
+    data, base = await _read_pdf_upload(file)
+    try:
+        output = await asyncio.to_thread(arrange_pdf, data, order)
+        return _store_ready_result(output, f"{base}_pages.pdf")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid page selection.") from exc
+
+
+@app.post("/media/ocr")
+async def ocr_file(file: UploadFile = File(...)):
+    from .media_workflows import ocr_markdown
+
+    data = await file.read()
+    if len(data) > settings.max_file_size_bytes:
+        raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
+    try:
+        text = await asyncio.to_thread(ocr_markdown, data, file.filename or "")
+        return {"markdown": text}
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/media/background")
+async def remove_image_background(file: UploadFile = File(...)):
+    from fastapi.responses import Response
+    from .background import remove_background
+
+    if _background_slots.locked():
+        raise HTTPException(status_code=503, detail="Background removal is busy. Try again shortly.")
+    async with _background_slots:
+        data = await file.read()
+        if len(data) > settings.max_file_size_bytes:
+            raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
+        try:
+            output = await asyncio.to_thread(remove_background, data)
+            return Response(content=output, media_type="image/png")
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/media/trim")
+async def trim_media_file(file: UploadFile = File(...), start: float = Form(...), end: float = Form(...)):
+    from .media_workflows import trim_media
+
+    data = await file.read()
+    if len(data) > settings.max_file_size_bytes:
+        raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
+    media_type = file.content_type or ""
+    if not media_type.startswith(("audio/", "video/")):
+        raise HTTPException(status_code=415, detail="Choose an audio or video file.")
+    try:
+        output, name = await asyncio.to_thread(trim_media, data, start, end, media_type.startswith("video/"))
+        return _store_ready_result(output, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # Serve the built frontend from the same origin (keep last so API routes win).

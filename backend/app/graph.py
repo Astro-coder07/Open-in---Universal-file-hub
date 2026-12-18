@@ -14,10 +14,10 @@ FORMAT_LABELS: dict[str, str] = {
 
 # Directed edges: source_format -> list of target_formats
 CONVERSION_EDGES: dict[str, list[str]] = {
-    "pdf": ["docx", "txt", "md", "png", "zip"],
+    "pdf": ["docx", "txt", "md", "html", "png", "zip"],
     "docx": ["md", "txt", "html", "pdf"],
     "md": ["html", "txt", "docx", "pdf"],
-    "html": ["md", "txt", "pdf"],
+    "html": ["md", "txt", "pdf", "docx"],
     "txt": ["md", "html", "pdf", "docx"],
     "png": ["jpg", "webp", "pdf"],
     "jpg": ["png", "webp", "pdf"],

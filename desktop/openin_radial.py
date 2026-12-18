@@ -2,7 +2,7 @@
 """Right-click circle: converts/compresses files locally, no server or internet."""
 import math, subprocess, sys, tkinter as tk
 from pathlib import Path
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 from app.compressor import compress_file
@@ -18,9 +18,11 @@ def run(path, action):
     data = path.read_bytes()
     kind = detect_file_type(data, path.name)
     if action.startswith("compress"):
-        out, ext, stem = compress_file(data, kind, "medium", 200 if action == "compress200" else None), path.suffix.lstrip("."), path.stem + "-small"
+        out = compress_file(data, kind, "medium", 200 if action == "compress200" else None)
+        ext, stem = path.suffix.lstrip("."), path.stem + "-small"
     else:
-        out, ext, stem = convert_file(data, kind, action), action, path.stem
+        out = convert_file(data, kind, action)
+        ext, stem = action, path.stem
     dest, n = path.with_name(f"{stem}.{ext}"), 1
     while dest.exists():  # never overwrite
         dest, n = path.with_name(f"{stem}-{n}.{ext}"), n + 1
@@ -46,57 +48,57 @@ def main():
         try: messagebox.showinfo("Open in…", quick(action, files[0]))
         except Exception as e: messagebox.showerror("Open in…", f"{files[0].name}: {e}")
         return
-    if not files:
-        return messagebox.showinfo("Open In", "Select a file first.")
-    try:
-        common = options(files[0])[1]
-        for f in files[1:]:
-            other = options(f)[1]
-            common = {k: v for k, v in common.items() if k in other}
-    except Exception as e:
-        return messagebox.showerror("Open in…", str(e))
-    if "compress" in common:
-        common["compress200"] = "Under 200 KB"
-    common["copy"] = "Share (copy)"
+    if files:
+        try:
+            common = options(files[0])[1]
+            for f in files[1:]:
+                other = options(f)[1]
+                common = {k: v for k, v in common.items() if k in other}
+        except Exception as e:
+            return messagebox.showerror("Open in…", str(e))
+        if "compress" in common:
+            common["compress200"] = "Under 200 KB"
+        common["copy"] = "Share (copy)"
+    else:
+        common = {"choose": "Choose files", "compress": "Compress", "pdf": "Convert to PDF",
+                  "docx": "Convert to Word", "md": "Convert to Markdown", "copy": "Share (copy)"}
 
-    size, c, key = 400, 200, "#010203"
-    x, y = max(root.winfo_pointerx() - c, 0), max(root.winfo_pointery() - c, 0)
-    x, y = min(x, root.winfo_screenwidth() - size), min(y, root.winfo_screenheight() - size)
-    root.overrideredirect(True); root.attributes("-topmost", True)
-    if sys.platform == "win32": root.attributes("-transparentcolor", key)
-    root.geometry(f"{size}x{size}+{x}+{y}")
-    cv = tk.Canvas(root, width=size, height=size, bg=key, highlightthickness=0); cv.pack()
+    from wheel_ui import GlassWheel
 
     def pick(action):
-        cv.itemconfig(status, text="Working…"); root.update()
+        nonlocal files
+        if not files:
+            root.withdraw()
+            chosen = filedialog.askopenfilenames(parent=root, title="Choose files for Open-In")
+            if not chosen:
+                root.deiconify()
+                root.focus_force()
+                return
+            files = [Path(p) for p in chosen]
+            if action == "choose":
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *map(str, files)])
+                root.destroy()
+                return
+            root.deiconify()
+        wheel.status("Working...")
         try:
             if action == "copy":
-                root.clipboard_clear()
-                quick(action, files[0])
+                for f in files:
+                    quick(action, f)
             else:
-                for f in files: run(f, action)
+                for f in files:
+                    run(f, action)
         except Exception as e:
-            messagebox.showerror("Open in…", str(e)); return root.destroy()
-        cv.itemconfig(status, text="Copied" if action == "copy" else "Saved")
-        root.after(900, root.destroy)
+            messagebox.showerror("Open in...", str(e))
+            root.destroy()
+            return
+        wheel.status("Copied" if action == "copy" else "Saved")
+        root.after(800, root.destroy)
 
-    def bubble(px, py, r, text, command):
-        oval = cv.create_oval(px-r, py-r, px+r, py+r, fill="#1D1D1D", outline="#555555")
-        label = cv.create_text(px, py, text=text, fill="white", width=r*1.8, justify="center", font=("Segoe UI", 9))
-        for item in (oval, label):
-            cv.tag_bind(item, "<Enter>", lambda _: cv.itemconfig(oval, fill="#0F7B5F"))
-            cv.tag_bind(item, "<Leave>", lambda _: cv.itemconfig(oval, fill="#1D1D1D"))
-            cv.tag_bind(item, "<Button-1>", lambda _: command())
-        return label
-
-    for i, (action, text) in enumerate(common.items()):
-        a = i / len(common) * 2 * math.pi - math.pi / 2
-        bubble(c + 155*math.cos(a), c + 155*math.sin(a), 37, text, lambda action=action: pick(action))
-    name = files[0].name[:18] if len(files) == 1 else f"{len(files)} files"
-    status = bubble(c, c, 60, f"{name}\n\nClick to close", root.destroy)
-    root.bind("<Escape>", lambda _: root.destroy())
-    cv.bind("<Button-3>", lambda _: root.destroy())
-    root.deiconify(); root.focus_force(); root.mainloop()
+    actions = list(common.items())
+    name = files[0].name if len(files) == 1 else f"{len(files)} files" if files else "Open In"
+    wheel = GlassWheel(root, name, actions, pick)
+    root.mainloop()
 
 if __name__ == "__main__":
     main()

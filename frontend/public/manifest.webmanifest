@@ -4,8 +4,8 @@
   "description": "Share any file. Pick what you want it to become.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#141414",
-  "theme_color": "#0F7B5F",
+  "background_color": "#171715",
+  "theme_color": "#a5462c",
   "icons": [
     {
       "src": "/icon.svg",

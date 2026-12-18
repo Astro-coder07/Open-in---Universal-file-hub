@@ -16,6 +16,8 @@ ACTION_PROMPTS: dict[str, str] = {
     "explain": "Explain the following text in simple, clear words.",
     "ask": "You are the Open in… Document Assistant. Answer the user's request or draft the requested document content cleanly in Markdown so the user can export it to PDF or Word. Request: {question}",
     "extract": "Extract key points, dates, names, or structured tables from the following text.",
+    "filename": "Suggest a short descriptive filename for this document. Return only the base name without an extension.",
+    "markdown": "Format this OCR text as readable Markdown. Preserve the original meaning and wording. Return only Markdown.",
 }
 
 

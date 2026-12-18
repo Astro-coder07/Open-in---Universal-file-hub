@@ -1,15 +1,16 @@
 import { CheckCircle2, Download, RotateCcw, ShieldCheck } from 'lucide-react';
 import { formatBytes } from '../api';
 import ShareButton from './ShareButton';
+import ComparePreview from './ComparePreview';
 
-export default function ResultScreen({ originalSize, result, stats, onReset }) {
+export default function ResultScreen({ originalSize, originalFile, result, stats, onReset }) {
   const savedPct =
     originalSize && result?.size_bytes && originalSize > result.size_bytes
       ? Math.round(((originalSize - result.size_bytes) / originalSize) * 100)
       : null;
 
   return (
-    <div className="mx-auto max-w-md space-y-6 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[#1D1D1D]">
+    <div className="mx-auto max-w-2xl space-y-6 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[var(--surface)]">
       <div className="flex items-start justify-between">
         <div className="flex items-center gap-3 min-w-0">
           <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -27,7 +28,8 @@ export default function ResultScreen({ originalSize, result, stats, onReset }) {
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3.5 text-sm dark:bg-[#141414]">
+      <ComparePreview original={originalFile?.size === originalSize ? originalFile : null} output={result.localFile} outputUrl={result.download_url} outputSize={result.size_bytes} />
+      <div className="grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3.5 text-sm dark:bg-[var(--raised)]">
         <div>
           <p className="text-xs text-neutral-500 dark:text-neutral-400">Original</p>
           <p className="mt-0.5 font-mono font-medium">
@@ -52,7 +54,7 @@ export default function ResultScreen({ originalSize, result, stats, onReset }) {
       )}
 
       <div className="flex flex-wrap gap-3">
-        <ShareButton url={result.download_url} name={result.name} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#0F7B5F] py-2.5 text-sm font-medium" />
+        <ShareButton {...(result.localFile ? { file: result.localFile } : { url: result.download_url, name: result.name })} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--brand)] py-2.5 text-sm font-medium" />
         <button
           type="button"
           onClick={onReset}
@@ -64,7 +66,7 @@ export default function ResultScreen({ originalSize, result, stats, onReset }) {
         <a
           href={result.download_url}
           download={result.name}
-          className="flex flex-[2] items-center justify-center gap-2 rounded-xl bg-[#0F7B5F] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0B5E49]"
+          className="flex flex-[2] items-center justify-center gap-2 rounded-xl bg-[var(--brand)] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-hover)]"
         >
           <Download className="h-4 w-4" />
           Download

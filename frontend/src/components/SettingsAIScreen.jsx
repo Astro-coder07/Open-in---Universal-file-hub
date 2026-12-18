@@ -37,7 +37,7 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
   }
 
   return (
-    <div className="mx-auto max-w-md space-y-5 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[#1D1D1D]">
+    <div className="mx-auto max-w-md space-y-5 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[var(--surface)]">
       <div>
         <h2 className="text-base font-semibold">AI Settings (BYOK)</h2>
         <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
@@ -53,7 +53,7 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
             onClick={() => switchProvider(p)}
             className={`rounded-xl border p-3 text-left transition-colors ${
               selectedProvider === p
-                ? 'border-[#0F7B5F] bg-[#E6F2EE]/60 dark:border-[#0F7B5F] dark:bg-[#1E1A18]'
+                ? 'border-[var(--brand)] bg-[var(--brand-soft)]/60 dark:border-[var(--brand)] dark:bg-[var(--brand-soft)]'
                 : 'border-neutral-200 hover:border-neutral-300 dark:border-neutral-800'
             }`}
           >
@@ -78,7 +78,7 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
           <button
             type="button"
             onClick={() => setShowHelp(true)}
-            className="inline-flex items-center gap-1 text-xs text-[#0F7B5F] hover:underline"
+            className="inline-flex items-center gap-1 text-xs text-[var(--brand-ink)] hover:underline"
           >
             <HelpCircle className="h-3.5 w-3.5" />
             How do I get a free key?
@@ -90,7 +90,7 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
             value={keyInput}
             onChange={(e) => setKeyInput(e.target.value)}
             placeholder={selectedProvider === 'gemini' ? 'AIza…' : 'gsk_…'}
-            className="w-full rounded-xl border border-neutral-200 bg-neutral-50 py-2 pl-3 pr-10 font-mono text-sm outline-none focus:border-[#0F7B5F] dark:border-neutral-700 dark:bg-[#141414]"
+            className="w-full rounded-xl border border-neutral-200 bg-neutral-50 py-2 pl-3 pr-10 font-mono text-sm outline-none focus:border-[var(--brand)] dark:border-neutral-700 dark:bg-[var(--raised)]"
           />
           <button
             type="button"
@@ -135,7 +135,7 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
           type="button"
           disabled={testing || !keyInput.trim()}
           onClick={handleTest}
-          className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#0F7B5F] py-2 text-sm font-medium text-white hover:bg-[#0B5E49] disabled:opacity-60"
+          className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--brand)] py-2 text-sm font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-60"
         >
           {testing && <Loader2 className="h-4 w-4 animate-spin" />}
           {testing ? 'Testing…' : 'Test & Save'}
@@ -144,7 +144,7 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
 
       {showHelp && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-lg dark:bg-[#1D1D1D]">
+          <div className="w-full max-w-sm rounded-xl bg-white p-5 shadow-lg dark:bg-[var(--surface)]">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">Get a free API key</h3>
               <button type="button" onClick={() => setShowHelp(false)}>

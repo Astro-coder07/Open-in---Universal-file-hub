@@ -3,8 +3,8 @@ import { motion } from 'framer-motion';
 import { FilePlus2, Loader2, Trash2, GitMerge } from 'lucide-react';
 import { formatBytes } from '../api';
 
-export default function MergeScreen({ loading, onMerge, onBack }) {
-  const [files, setFiles] = useState([]);
+export default function MergeScreen({ loading, onMerge, onBack, initialFiles = [] }) {
+  const [files, setFiles] = useState(initialFiles);
 
   function handleAdd(e) {
     const picked = Array.from(e.target.files || []);
@@ -12,7 +12,7 @@ export default function MergeScreen({ loading, onMerge, onBack }) {
   }
 
   return (
-    <div className="mx-auto max-w-md space-y-5 rounded-xl border border-[#E2E2E2] bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-[#1D1D1D]">
+    <div className="mx-auto max-w-md space-y-5 rounded-xl border border-[#E2E2E2] bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-[var(--surface)]">
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-base font-semibold">Merge PDFs</h2>
@@ -20,10 +20,10 @@ export default function MergeScreen({ loading, onMerge, onBack }) {
             Combine 2 or more PDF files in order
           </p>
         </div>
-        <GitMerge className="h-5 w-5 text-[#0F7B5F]" />
+        <GitMerge className="h-5 w-5 text-[var(--brand-ink)]" />
       </div>
 
-      <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[#0F7B5F]/60 bg-[#E6F2EE]/60 py-4 text-sm font-medium text-[#0B5E49] transition-colors hover:bg-[#E6F2EE] dark:border-neutral-700 dark:bg-[#141414] dark:text-[#0F7B5F]">
+      <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--brand)]/60 bg-[var(--brand-soft)]/60 py-4 text-sm font-medium text-[var(--brand-ink)] transition-colors hover:bg-[var(--brand-soft)] dark:border-neutral-700 dark:bg-[var(--raised)] dark:text-[var(--brand-ink)]">
         <FilePlus2 className="h-4 w-4" />
         Add PDF files
         <input type="file" accept=".pdf,application/pdf" multiple className="hidden" onChange={handleAdd} />
@@ -66,7 +66,7 @@ export default function MergeScreen({ loading, onMerge, onBack }) {
           type="button"
           disabled={loading || files.length < 2}
           onClick={() => onMerge(files)}
-          className="flex flex-[2] items-center justify-center gap-2 rounded-xl bg-[#0F7B5F] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0B5E49] disabled:opacity-50"
+          className="flex flex-[2] items-center justify-center gap-2 rounded-xl bg-[var(--brand)] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-hover)] disabled:opacity-50"
         >
           {loading && <Loader2 className="h-4 w-4 animate-spin" />}
           {loading ? 'Merging…' : `Merge ${files.length} PDFs`}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { analyzeFile, getFileText, mergePdfs, pollJob, startCompress, startConvert } from './api';
 import ActionMenu from './components/ActionMenu';
 import CompressScreen from './components/CompressScreen';
@@ -10,16 +11,34 @@ import MergeScreen from './components/MergeScreen';
 import ToolsScreen from './components/ToolsScreen';
 import Home from './components/Home';
 import BatchScreen from './components/BatchScreen';
+import WorkflowStudio from './components/WorkflowStudio';
+import DocumentStudio from './components/DocumentStudio';
+import GlobalActions from './components/GlobalActions';
+import { compressImage } from './imageWorkflows';
+import PdfViewer from './components/PdfViewer';
+import WheelSetup from './components/WheelSetup';
 
 export default function App() {
   const [dark, setDark] = useState(() => {
     const t = localStorage.getItem('openin_theme');
-    return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    return t ? t === 'dark' : true;
   });
+  const reducedMotion = useReducedMotion();
+  const [themeChange, setThemeChange] = useState(0);
   const [batch, setBatch] = useState([]);
   const picker = useRef(null);
+  const commandPicker = useRef(null);
+  const pendingCommand = useRef('convert');
+  const pendingQuery = useRef('');
+  const localUrls = useRef([]);
+  const [commandFiles, setCommandFiles] = useState([]);
+  const [commandTarget, setCommandTarget] = useState('');
+  const [workspaceKey, setWorkspaceKey] = useState(0);
+  const [documentStart, setDocumentStart] = useState('pages');
   const [source, setSource] = useState(null);
   const [tab, setTab] = useState('home'); // home | share | radial | compress | merge | tools | result | editor | settings
+  const [studioStart, setStudioStart] = useState('image');
+  const [studioAutoBackground, setStudioAutoBackground] = useState(false);
   const [toolsPreset, setToolsPreset] = useState('redact');
   const [fileInfo, setFileInfo] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -46,6 +65,8 @@ export default function App() {
   });
   const aiKey = aiKeys[aiProvider] || '';
 
+  useEffect(() => () => { localUrls.current.forEach((url) => URL.revokeObjectURL(url)); }, []);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('openin_theme', dark ? 'dark' : 'light');
@@ -57,7 +78,7 @@ export default function App() {
       window.launchQueue.setConsumer(async (launchParams) => {
         if (launchParams.files?.length > 0) {
           const file = await launchParams.files[0].getFile();
-          handleFilePick(file);
+          openIncomingFile(file);
         }
       });
     }
@@ -68,12 +89,13 @@ export default function App() {
         const res = await cache.match('/shared-file');
         if (!res) return;
         await cache.delete('/shared-file');
-        handleFilePick(new File([await res.blob()], decodeURIComponent(res.headers.get('x-name'))));
-      });
+        const blob = await res.blob();
+        openIncomingFile(new File([blob], decodeURIComponent(res.headers.get('x-name') || 'shared-file'), { type: blob.type }));
+      }).catch(() => setError('The shared file could not be opened. Choose it from your device instead.'));
     }
     const onMsg = (e) => {
       if (e.data?.type === 'SHARED_FILE' && e.data.file) {
-        handleFilePick(e.data.file);
+        openIncomingFile(e.data.file);
       }
     };
     navigator.serviceWorker?.addEventListener('message', onMsg);
@@ -125,6 +147,12 @@ export default function App() {
     } else if (files[0]) handleFilePick(files[0]);
   }
 
+  function openIncomingFile(file) {
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+      setCommandFiles([file]); setWorkspaceKey((n) => n + 1); setTab('viewer');
+    } else handleFilePick(file, '', 'convert');
+  }
+
   function finishWithResult(origSize, resObj, statsObj = null) {
     setResultOrigSize(origSize);
     setResult(resObj);
@@ -133,16 +161,26 @@ export default function App() {
     setTab('result');
   }
 
-  async function handleFilePick(file, autoConvertTo = null) {
+  async function handleFilePick(file, autoConvertTo = null, intent = '') {
     setLoading(true);
     setError(null);
     setResult(null);
     setResultStats(null);
     try {
+      if (intent === 'compress' && file.type.startsWith('image/')) {
+        setSource(file);
+        setFileInfo({ name: file.name, size_bytes: file.size });
+        setTab('compress');
+        return;
+      }
       const info = await analyzeFile(file);
       setFileInfo(info);
       setSource(file);
-      const target = autoConvertTo || quickTarget || null;
+      if (intent === 'compress') {
+        setTab('compress');
+        return;
+      }
+      const target = intent === 'convert' ? null : autoConvertTo || quickTarget || null;
       if (target === 'compress-200') {
         const { job_id } = await startCompress(info.file_id, 'medium', 200);
         const job = await pollJob(job_id);
@@ -161,8 +199,40 @@ export default function App() {
     }
   }
 
+  function runGlobalCommand(id, files, query = '') {
+    if (id === 'wheel') { setTab('wheel'); return; }
+    if (!files?.length) {
+      if (id === 'merge') { setCommandFiles([]); setWorkspaceKey((n) => n + 1); setTab('merge'); return; }
+      if (id === 'smart') { setCommandFiles([]); setDocumentStart('smart'); setWorkspaceKey((n) => n + 1); setTab('documents'); return; }
+      pendingCommand.current = id;
+      pendingQuery.current = query;
+      if (commandPicker.current) {
+        commandPicker.current.accept = id === 'background' ? 'image/*' : id === 'viewer' ? '.pdf,application/pdf' : '';
+        commandPicker.current.multiple = id === 'merge';
+        commandPicker.current.click();
+      }
+      return;
+    }
+    setError(null);
+    setCommandFiles(files);
+    setWorkspaceKey((n) => n + 1);
+    if (id === 'merge') { setTab('merge'); return; }
+    if (id === 'viewer') { setTab('viewer'); return; }
+    if (id === 'background') { setStudioAutoBackground(true); setStudioStart('image'); setTab('studio'); return; }
+    if (id === 'smart') { setDocumentStart('smart'); setTab('documents'); return; }
+    if (id === 'compress') {
+      const match = query.match(/(\d+(?:\.\d+)?)\s*(mb|kb)/i);
+      setCommandTarget(match ? String(Math.round(Number(match[1]) * (match[2].toLowerCase() === 'mb' ? 1024 : 1))) : '');
+      handleFilePick(files[0], null, 'compress');
+      return;
+    }
+    if (files.length > 1) { setBatch(files); setTab('batch'); }
+    else handleFilePick(files[0], '', 'convert');
+  }
+
   async function handleSelectOption(opt) {
     if (opt.id === 'compress') {
+      setCommandTarget('');
       setTab('compress');
       return;
     }
@@ -197,6 +267,13 @@ export default function App() {
     setLoading(true);
     setError(null);
     try {
+      if (source?.type.startsWith('image/')) {
+        const file = await compressImage(source, level, targetKb);
+        const url = URL.createObjectURL(file);
+        localUrls.current.push(url);
+        finishWithResult(source.size, { name: file.name, size_bytes: file.size, download_url: url, localFile: file });
+        return;
+      }
       const { job_id } = await startCompress(fileInfo.file_id, level, targetKb);
       const job = await pollJob(job_id);
       finishWithResult(fileInfo.size_bytes, job.result);
@@ -234,30 +311,46 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F7F7] text-[#1C1C1C] transition-colors dark:bg-[#141414] dark:text-neutral-100">
+    <div className="app-shell min-h-screen text-[#1C1C1C] transition-colors dark:text-neutral-100">
       <input ref={picker} type="file" multiple hidden onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }} />
-      <header className="border-b border-neutral-200 dark:border-neutral-800">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-3">
+      <input ref={commandPicker} type="file" hidden onChange={(event) => {
+        const files = Array.from(event.target.files || []);
+        event.target.value = '';
+        if (files.length) runGlobalCommand(pendingCommand.current, files, pendingQuery.current);
+      }} />
+      {themeChange > 0 && !reducedMotion && <div key={themeChange} className="theme-spill" aria-hidden="true" />}
+      <header className="workspace-header border-b border-neutral-200 dark:border-neutral-800">
+        <div className="workspace-header-inner">
           <button type="button" onClick={() => setTab('home')} className="brand flex items-center gap-2 text-xl font-bold">
             <img src="/icon.svg" alt="" className="h-8 w-8" />
-            <span>Open in<span className="text-[#0F7B5F]">…</span></span>
+            <span>Open in<span className="text-[var(--brand-ink)]">…</span></span>
           </button>
-          <nav className="flex flex-wrap items-center gap-1 text-sm">
-            {[['home', 'Files'], ['tools', 'PDF tools'], ['merge', 'Merge'], ['editor', 'Editor'], ['settings', 'AI settings']].map(([id, label]) => (
-              <button key={id} type="button" onClick={() => setTab(id)}
-                className={`rounded-md px-3 py-1.5 ${tab === id ? 'bg-neutral-200 dark:bg-neutral-800' : 'text-neutral-500 dark:text-neutral-400'}`}>
+          <div className="header-search">
+            <GlobalActions onCommand={runGlobalCommand} />
+          </div>
+          <nav className="workspace-nav" aria-label="Workspace navigation">
+            {[['home', 'Files'], ['studio', 'Workflow studio'], ['documents', 'Document studio'], ['tools', 'PDF tools'], ['viewer', 'PDF viewer'], ['merge', 'Merge'], ['editor', 'Editor'], ['settings', 'AI settings']].map(([id, label]) => (
+              <button key={id} type="button" onClick={() => {
+                  setCommandFiles([]); setStudioAutoBackground(false); setDocumentStart('pages'); setWorkspaceKey((n) => n + 1); setTab(id);
+              }}
+                aria-current={tab === id ? 'page' : undefined} className="nav-item">
+                {tab === id && <motion.span className="nav-active-indicator" layoutId="navigation-pill"
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }} />}
                 {label}
               </button>
             ))}
-            <button type="button" onClick={() => setDark((d) => !d)} aria-label="Toggle theme" className="rounded-md p-2">
+            <button type="button" onClick={() => { setDark((d) => !d); setThemeChange((n) => n + 1); }} aria-label="Toggle theme" className="theme-toggle">
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
           </nav>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 py-10">
-          <div key={`${tab}-${toolsPreset}`}>
+      <main className="workspace-main">
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div key={`${tab}-${toolsPreset}`} initial={reducedMotion ? false : { opacity: 0, y: 9 }}
+            animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reducedMotion ? 0 : -5 }}
+            transition={{ duration: reducedMotion ? 0 : .18, ease: 'easeOut' }}>
             {error && (
               <div className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400">
                 {error}
@@ -266,16 +359,24 @@ export default function App() {
 
             {tab === 'home' && (
               <Home loading={loading} picker={picker} pickFiles={pickFiles} quickTarget={quickTarget}
-                setQuickTarget={setQuickTarget} onPreset={handleFilePick} openTool={openTool} history={history} />
+                setQuickTarget={setQuickTarget} onPreset={handleFilePick} openTool={openTool} history={history}
+                onWheelSetup={() => setTab('wheel')}
+                onStudio={(view) => { setCommandFiles([]); setStudioAutoBackground(false); setStudioStart(view); setTab('studio'); }}
+                onDocuments={() => { setCommandFiles([]); setDocumentStart('pages'); setTab('documents'); }} />
             )}
 
             {tab === 'batch' && <BatchScreen files={batch} onBack={() => setTab('home')} />}
+            {tab === 'studio' && <WorkflowStudio key={workspaceKey} initialTab={studioStart} initialFile={commandFiles[0]} autoBackground={studioAutoBackground} />}
+            {tab === 'documents' && <DocumentStudio key={workspaceKey} initialTab={documentStart} initialFile={commandFiles[0]} provider={aiProvider} apiKey={aiKey} onOpenSettings={() => setTab('settings')} />}
+            {tab === 'viewer' && <PdfViewer key={workspaceKey} initialFile={commandFiles[0]}
+              onActions={(file) => handleFilePick(file, '', 'convert')} />}
+            {tab === 'wheel' && <WheelSetup />}
 
             {(tab === 'share' || tab === 'radial') && (fileInfo ? (
               <ActionMenu info={fileInfo} file={source} loading={loading} onSelect={handleSelectOption}
-                onCompress={handleCompress} onRedact={() => openTool('redact')} onClose={handleReset} />
+                onCompress={handleCompress} onRedact={() => openTool('redact')} onClose={handleReset} onDropFiles={pickFiles} />
             ) : (
-              <button type="button" onClick={() => picker.current.click()} className="mx-auto block rounded-lg bg-[#0F7B5F] px-5 py-3 text-white">
+              <button type="button" onClick={() => picker.current.click()} className="mx-auto block rounded-lg bg-[var(--brand)] px-5 py-3 text-white">
                 {loading ? 'Reading file' : 'Choose a file'}
               </button>
             ))}
@@ -292,6 +393,8 @@ export default function App() {
             {tab === 'compress' && fileInfo && (
               <CompressScreen
                 fileInfo={fileInfo}
+                originalFile={source}
+                initialTargetKb={commandTarget}
                 loading={loading}
                 onCompress={handleCompress}
                 onBack={() => setTab('share')}
@@ -300,6 +403,8 @@ export default function App() {
 
             {tab === 'merge' && (
               <MergeScreen
+                key={workspaceKey}
+                initialFiles={commandFiles.filter((file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name))}
                 loading={loading}
                 onMerge={handleMerge}
                 onBack={() => setTab('home')}
@@ -308,6 +413,7 @@ export default function App() {
 
             {tab === 'result' && result && (
               <ResultScreen
+                originalFile={source}
                 originalSize={resultOrigSize ?? fileInfo?.size_bytes}
                 result={result}
                 stats={resultStats}
@@ -348,7 +454,8 @@ export default function App() {
                 }}
               />
             )}
-          </div>
+          </motion.div>
+        </AnimatePresence>
       </main>
     </div>
   );

@@ -9,6 +9,7 @@ import html2text
 from PIL import Image
 
 from .graph import find_conversion_path
+from . import document_fidelity as fidelity
 
 
 def _pdf_to_txt(data: bytes) -> bytes:
@@ -18,28 +19,11 @@ def _pdf_to_txt(data: bytes) -> bytes:
 
 
 def _pdf_to_md(data: bytes) -> bytes:
-    with fitz.open(stream=data, filetype="pdf") as doc:
-        parts = []
-        for i, page in enumerate(doc, 1):
-            parts.append(f"## Page {i}\n\n{page.get_text('text').strip()}")
-    return "\n\n".join(parts).encode("utf-8")
+    return fidelity.pdf_to_markdown(data)
 
 
 def _pdf_to_docx(data: bytes) -> bytes:
-    doc_out = Document()
-    with fitz.open(stream=data, filetype="pdf") as pdf:
-        for idx, page in enumerate(pdf):
-            if idx > 0:
-                doc_out.add_page_break()
-            text = page.get_text("text").strip()
-            if text:
-                for para in text.split("\n\n"):
-                    clean = " ".join(line.strip() for line in para.splitlines() if line.strip())
-                    if clean:
-                        doc_out.add_paragraph(clean)
-    buf = BytesIO()
-    doc_out.save(buf)
-    return buf.getvalue()
+    return fidelity.pdf_to_docx(data)
 
 
 def _pdf_to_png(data: bytes) -> bytes:
@@ -64,34 +48,19 @@ def _pdf_to_zip(data: bytes) -> bytes:
 
 
 def _docx_to_txt(data: bytes) -> bytes:
-    doc = Document(BytesIO(data))
-    text = "\n".join(p.text for p in doc.paragraphs)
-    return text.encode("utf-8")
+    return fidelity.docx_to_text(data)
 
 
 def _docx_to_md(data: bytes) -> bytes:
-    doc = Document(BytesIO(data))
-    lines = []
-    for p in doc.paragraphs:
-        style = (p.style.name or "").lower()
-        if "heading 1" in style:
-            lines.append(f"# {p.text}")
-        elif "heading 2" in style:
-            lines.append(f"## {p.text}")
-        elif "heading 3" in style:
-            lines.append(f"### {p.text}")
-        else:
-            lines.append(p.text)
-    return "\n\n".join(lines).encode("utf-8")
+    return _html_to_md(fidelity.docx_to_html(data))
 
 
 def _docx_to_html(data: bytes) -> bytes:
-    md_bytes = _docx_to_md(data)
-    return _md_to_html(md_bytes)
+    return fidelity.docx_to_html(data)
 
 
 def _docx_to_pdf(data: bytes) -> bytes:
-    return _html_to_pdf(_docx_to_html(data))
+    return fidelity.docx_to_pdf(data, _PDF_CSS)
 
 
 def _md_to_html(data: bytes) -> bytes:
@@ -107,19 +76,7 @@ def _md_to_txt(data: bytes) -> bytes:
 
 
 def _md_to_docx(data: bytes) -> bytes:
-    doc = Document()
-    for line in data.decode("utf-8").splitlines():
-        if line.startswith("### "):
-            doc.add_heading(line[4:], level=3)
-        elif line.startswith("## "):
-            doc.add_heading(line[3:], level=2)
-        elif line.startswith("# "):
-            doc.add_heading(line[2:], level=1)
-        elif line.strip():
-            doc.add_paragraph(line)
-    buf = BytesIO()
-    doc.save(buf)
-    return buf.getvalue()
+    return fidelity.html_to_docx(_md_to_html(data))
 
 
 def _md_to_pdf(data: bytes) -> bytes:
@@ -219,6 +176,7 @@ _DIRECT_CONVERTERS = {
     ("pdf", "txt"): _pdf_to_txt,
     ("pdf", "md"): _pdf_to_md,
     ("pdf", "docx"): _pdf_to_docx,
+    ("pdf", "html"): lambda d: fidelity.docx_to_html(fidelity.pdf_to_docx(d)),
     ("pdf", "png"): _pdf_to_png,
     ("pdf", "zip"): _pdf_to_zip,
     ("docx", "txt"): _docx_to_txt,
@@ -230,6 +188,7 @@ _DIRECT_CONVERTERS = {
     ("md", "docx"): _md_to_docx,
     ("md", "pdf"): _md_to_pdf,
     ("html", "md"): _html_to_md,
+    ("html", "docx"): fidelity.html_to_docx,
     ("html", "txt"): _html_to_txt,
     ("html", "pdf"): _html_to_pdf,
     ("txt", "md"): _txt_to_md,
