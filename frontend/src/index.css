@@ -326,11 +326,15 @@ body, button, input, textarea, select {
 .wheel-setup-heading h1 { font-size: clamp(1.8rem, 3vw, 3rem); font-weight: 650; letter-spacing: -.035em; }
 .wheel-setup-heading p:not(.eyebrow), .wheel-setup-card p, .wheel-setup-note { color: var(--muted); line-height: 1.55; }
 .wheel-setup-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1.25rem; }
-.wheel-setup-card { display: grid; align-content: start; gap: 1rem; padding: clamp(1rem, 2vw, 2rem); }
+.wheel-setup-card { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; align-content: start; gap: 1rem; padding: clamp(1rem, 2vw, 2rem); }
 .wheel-setup-card h2 { font-size: 1.35rem; font-weight: 650; }
-.wheel-command { padding: .85rem; background: var(--raised); border: 1px solid var(--line); border-radius: .7rem; }
+.wheel-command { box-sizing: border-box; min-width: 0; max-width: 100%; padding: .85rem; background: var(--raised); border: 1px solid var(--line); border-radius: .7rem; }
 .wheel-command-heading { justify-content: space-between; flex-wrap: wrap; }
-.wheel-command pre { margin-top: .7rem; overflow-x: auto; font-size: .85rem; white-space: pre; }
+.wheel-command pre { margin-top: .7rem; max-width: 100%; overflow-x: auto; font-size: .85rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-settings { width: min(100%, 46rem); margin-inline: auto; padding: clamp(1.25rem, 3vw, 2.5rem); color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: .85rem; font-family: 'Figtree', system-ui, sans-serif; }
+.ai-settings .ai-settings-title { font-family: 'Bricolage Grotesque', 'Figtree', system-ui, sans-serif; font-size: clamp(1.8rem, 3vw, 2.6rem); font-weight: 650; letter-spacing: -.035em; line-height: 1.15; }
+.ai-settings .ai-settings-description { color: var(--muted); font-size: 1rem; line-height: 1.55; }
+.ai-settings input { font-family: inherit; }
 .wheel-steps { list-style: decimal; padding-left: 1.4rem; display: grid; gap: .75rem; }
 .wheel-steps kbd { padding: .15rem .4rem; border: 1px solid var(--line); background: var(--raised); border-radius: .3rem; }
 .wheel-setup-link { width: 100%; padding: 1rem; text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: .85rem; }

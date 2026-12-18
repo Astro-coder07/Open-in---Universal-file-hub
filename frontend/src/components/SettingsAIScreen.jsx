@@ -37,10 +37,10 @@ export default function SettingsAIScreen({ provider, allKeys = {}, onSave, onRem
   }
 
   return (
-    <div className="mx-auto max-w-md space-y-5 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[var(--surface)]">
+    <div className="ai-settings space-y-5">
       <div>
-        <h2 className="text-base font-semibold">AI Settings (BYOK)</h2>
-        <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+        <h2 className="ai-settings-title">AI Settings</h2>
+        <p className="ai-settings-description mt-2">
           Your key stays on this device and is never stored on our servers.
         </p>
       </div>
