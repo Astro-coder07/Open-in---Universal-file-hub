@@ -193,7 +193,7 @@ export default function App() {
         setTab('share');
       }
     } catch (err) {
-      setError(err.message);
+      setError(navigator.onLine ? err.message : 'You are offline. This action needs the server.');
     } finally {
       setLoading(false);
     }

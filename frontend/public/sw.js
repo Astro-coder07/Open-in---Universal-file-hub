@@ -1,4 +1,4 @@
-const SHELL = 'openin-shell-v2';
+const SHELL = 'openin-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
@@ -54,7 +54,7 @@ self.addEventListener('fetch', (event) => {
   } else if (url.pathname.startsWith('/assets/') || ['/icon.svg', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'].includes(url.pathname)) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL);
-      const saved = await cache.match(event.request);
+      const saved = await cache.match(event.request, { ignoreVary: true });
       if (saved) return saved;
       const response = await fetch(event.request);
       if (response.ok) await cache.put(event.request, response.clone());

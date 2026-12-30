@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
 import InstallButton from './components/InstallButton.jsx';
+import OfflineNotice from './components/OfflineNotice.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 
 if ('serviceWorker' in navigator) {
@@ -14,6 +15,7 @@ createRoot(document.getElementById('root')).render(
     <ErrorBoundary>
       <App />
       <InstallButton />
+      <OfflineNotice />
     </ErrorBoundary>
   </StrictMode>
 );
