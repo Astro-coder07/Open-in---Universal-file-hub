@@ -1,0 +1,6 @@
+R_DEF: Internal format may change without notice
+local
+color dim
+drawable icon
+drawable icon_fg
+style Wheel
