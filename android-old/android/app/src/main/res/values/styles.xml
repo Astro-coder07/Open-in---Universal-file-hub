@@ -1,0 +1,6 @@
+<resources>
+  <style name="Wheel" parent="@android:style/Theme.Translucent.NoTitleBar">
+    <item name="android:windowBackground">@color/dim</item>
+  </style>
+  <color name="dim">#CC000000</color>
+</resources>

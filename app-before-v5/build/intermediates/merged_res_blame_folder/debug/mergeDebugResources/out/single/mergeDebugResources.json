@@ -1,0 +1,10 @@
+[
+    {
+        "merged": "com.openin.app-debug-22:/drawable_icon_fg.xml.flat",
+        "source": "com.openin.app-main-24:/drawable/icon_fg.xml"
+    },
+    {
+        "merged": "com.openin.app-debug-22:/drawable_icon.xml.flat",
+        "source": "com.openin.app-main-24:/drawable/icon.xml"
+    }
+]
