@@ -66,7 +66,7 @@ export default function ResultScreen({ originalSize, originalFile, result, stats
         <a
           href={result.download_url}
           download={result.name}
-          className="flex flex-[2] items-center justify-center gap-2 rounded-xl bg-[var(--brand)] py-2.5 text-sm font-medium text-white transition-colors hover:bg-[var(--brand-hover)]"
+          className="result-download-button flex flex-[2] items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium text-white transition-colors"
         >
           <Download className="h-4 w-4" />
           Download

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, Sun } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { analyzeFile, getFileText, mergePdfs, pollJob, startCompress, startConvert } from './api';
 import ActionMenu from './components/ActionMenu';
@@ -17,14 +16,10 @@ import GlobalActions from './components/GlobalActions';
 import { compressImage } from './imageWorkflows';
 import PdfViewer from './components/PdfViewer';
 import WheelSetup from './components/WheelSetup';
+import OrbitField from './components/OrbitField';
 
 export default function App() {
-  const [dark, setDark] = useState(() => {
-    const t = localStorage.getItem('openin_theme');
-    return t ? t === 'dark' : true;
-  });
   const reducedMotion = useReducedMotion();
-  const [themeChange, setThemeChange] = useState(0);
   const [batch, setBatch] = useState([]);
   const picker = useRef(null);
   const commandPicker = useRef(null);
@@ -67,10 +62,8 @@ export default function App() {
 
   useEffect(() => () => { localUrls.current.forEach((url) => URL.revokeObjectURL(url)); }, []);
 
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('openin_theme', dark ? 'dark' : 'light');
-  }, [dark]);
+  // The interface is designed dark-only.
+  useEffect(() => { document.documentElement.classList.add('dark'); }, []);
 
   // Handle Windows "Open with" (launchQueue) and Android Share Sheet (Service Worker)
   useEffect(() => {
@@ -162,6 +155,9 @@ export default function App() {
   }
 
   async function handleFilePick(file, autoConvertTo = null, intent = '') {
+    // Keep the selected file in the app-level workspace while users switch tools/tabs.
+    setSource(file);
+    setCommandFiles([file]);
     setLoading(true);
     setError(null);
     setResult(null);
@@ -304,6 +300,9 @@ export default function App() {
 
   function handleReset() {
     setFileInfo(null);
+    setSource(null);
+    setCommandFiles([]);
+    setBatch([]);
     setResult(null);
     setResultStats(null);
     setError(null);
@@ -318,7 +317,7 @@ export default function App() {
         event.target.value = '';
         if (files.length) runGlobalCommand(pendingCommand.current, files, pendingQuery.current);
       }} />
-      {themeChange > 0 && !reducedMotion && <div key={themeChange} className="theme-spill" aria-hidden="true" />}
+      <OrbitField />
       <header className="workspace-header border-b border-neutral-200 dark:border-neutral-800">
         <div className="workspace-header-inner">
           <button type="button" onClick={() => setTab('home')} className="brand flex items-center gap-2 text-xl font-bold">
@@ -331,7 +330,8 @@ export default function App() {
           <nav className="workspace-nav" aria-label="Workspace navigation">
             {[['home', 'Files'], ['studio', 'Workflow studio'], ['documents', 'Document studio'], ['tools', 'PDF tools'], ['viewer', 'PDF viewer'], ['merge', 'Merge'], ['editor', 'Editor'], ['settings', 'AI settings']].map(([id, label]) => (
               <button key={id} type="button" onClick={() => {
-                  setCommandFiles([]); setStudioAutoBackground(false); setDocumentStart('pages'); setWorkspaceKey((n) => n + 1); setTab(id);
+                  // Navigation must not discard the currently uploaded file or reset its workspace.
+                  setTab(id);
               }}
                 aria-current={tab === id ? 'page' : undefined} className="nav-item">
                 {tab === id && <motion.span className="nav-active-indicator" layoutId="navigation-pill"
@@ -339,13 +339,17 @@ export default function App() {
                 {label}
               </button>
             ))}
-            <button type="button" onClick={() => { setDark((d) => !d); setThemeChange((n) => n + 1); }} aria-label="Toggle theme" className="theme-toggle">
-              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
           </nav>
         </div>
       </header>
 
+      {fileInfo && tab !== 'share' && tab !== 'radial' && tab !== 'result' && (
+        <div className="persistent-file-strip" role="status" aria-live="polite">
+          <span className="persistent-file-icon" aria-hidden="true">□</span>
+          <span className="persistent-file-name" title={fileInfo.name}>Current file: <strong>{fileInfo.name}</strong></span>
+          <button type="button" className="persistent-file-return" onClick={() => setTab('share')}>Return to file actions</button>
+        </div>
+      )}
       <main className="workspace-main">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={`${tab}-${toolsPreset}`} initial={reducedMotion ? false : { opacity: 0, y: 9 }}
@@ -361,8 +365,8 @@ export default function App() {
               <Home loading={loading} picker={picker} pickFiles={pickFiles} quickTarget={quickTarget}
                 setQuickTarget={setQuickTarget} onPreset={handleFilePick} openTool={openTool} history={history}
                 onWheelSetup={() => setTab('wheel')}
-                onStudio={(view) => { setCommandFiles([]); setStudioAutoBackground(false); setStudioStart(view); setTab('studio'); }}
-                onDocuments={() => { setCommandFiles([]); setDocumentStart('pages'); setTab('documents'); }} />
+                onStudio={(view) => { setStudioAutoBackground(false); setStudioStart(view); setTab('studio'); }}
+                onDocuments={() => { setDocumentStart('pages'); setTab('documents'); }} />
             )}
 
             {tab === 'batch' && <BatchScreen files={batch} onBack={() => setTab('home')} />}

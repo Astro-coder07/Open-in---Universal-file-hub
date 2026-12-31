@@ -12,14 +12,17 @@ function wedge(start, end) {
   return `M ${a} A 148 148 0 ${large} 1 ${b} L ${c} A 58 58 0 ${large} 0 ${d} Z`;
 }
 
+// Compress and Edit first, then conversions. The wheel holds six; the menu lists the rest.
+export function wheelActions(options) {
+  const main = (option) => option.id === 'compress' || option.id === 'edit';
+  return [...options.filter(main), ...options.filter((option) => !main(option))].slice(0, 6);
+}
+
 export default function RadialActions({ info, loading, onSelect, onDropFiles }) {
   const [anchor, setAnchor] = useState(null);
   const [selected, setSelected] = useState(0);
   const wheel = useRef(null);
-  const actions = [
-    ...info.options.filter((option) => option.id === 'compress' || option.id === 'edit'),
-    ...info.options.filter((option) => option.id !== 'compress' && option.id !== 'edit'),
-  ].slice(0, 6);
+  const actions = wheelActions(info.options);
   const count = actions.length;
   useEffect(() => {
     if (anchor) wheel.current?.focus();
