@@ -1,15 +1,8 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
-  ShieldAlert,
-  GitCompare,
-  Scissors,
-  RotateCw,
-  Stamp,
-  Hash,
   Lock,
   Unlock,
-  Images,
   Loader2,
   FileUp,
   CheckCircle2,
@@ -17,14 +10,14 @@ import {
 import { compareDocuments, formatBytes, runPdfTool } from '../api';
 
 const TOOLS = [
-  { id: 'redact', label: 'Privacy Redactor', desc: 'Auto-blackout emails, phones, IDs & scrub metadata', icon: ShieldAlert },
-  { id: 'compare', label: 'Smart Doc Diff', desc: 'Compare two PDFs, Word docs, or texts line-by-line', icon: GitCompare },
-  { id: 'split', label: 'Split / Extract', desc: 'Extract pages (e.g. 1-3, 5) or burst all pages to ZIP', icon: Scissors },
-  { id: 'rotate', label: 'Rotate PDF', desc: 'Rotate all or selected pages by 90°, 180°, or 270°', icon: RotateCw },
-  { id: 'watermark', label: 'Watermark', desc: 'Stamp diagonal custom watermark across pages', icon: Stamp },
-  { id: 'numbers', label: 'Page Numbers', desc: 'Add clean footer page numbers (1 / N)', icon: Hash },
-  { id: 'protect', label: 'Protect / Unlock', desc: 'AES-256 encrypt or remove PDF password', icon: Lock },
-  { id: 'img2pdf', label: 'Images → PDF', desc: 'Combine multiple PNG/JPG/WebP images into one PDF', icon: Images },
+  { id: 'redact', label: 'Privacy Redactor', desc: 'Auto-blackout emails, phones, IDs & scrub metadata' },
+  { id: 'compare', label: 'Smart Doc Diff', desc: 'Compare two PDFs, Word docs, or texts line-by-line' },
+  { id: 'split', label: 'Split / Extract', desc: 'Extract pages (e.g. 1-3, 5) or burst all pages to ZIP' },
+  { id: 'rotate', label: 'Rotate PDF', desc: 'Rotate all or selected pages by 90°, 180°, or 270°' },
+  { id: 'watermark', label: 'Watermark', desc: 'Stamp diagonal custom watermark across pages' },
+  { id: 'numbers', label: 'Page Numbers', desc: 'Add clean footer page numbers (1 / N)' },
+  { id: 'protect', label: 'Protect / Unlock', desc: 'AES-256 encrypt or remove PDF password' },
+  { id: 'img2pdf', label: 'Images → PDF', desc: 'Combine multiple PNG/JPG/WebP images into one PDF' },
 ];
 
 export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
@@ -118,44 +111,18 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
 
   return (
     <div className="tools-layout">
-      <div className="tool-sidebar space-y-3">
-        <h2 className="tool-sidebar-heading">PDF & Document Suite</h2>
-        <div className="tool-list">
-          {TOOLS.map((t) => {
-            const Icon = t.icon;
-            const active = activeTool === t.id;
-            return (
-              <motion.button
-                key={t.id}
-                whileTap={{ scale: 0.98 }}
-                type="button"
-                onClick={() => selectTool(t.id)}
-                className={`tool-item flex items-center gap-4 rounded-xl border text-left transition-colors ${
-                  active
-                    ? 'border-[var(--brand)] bg-[var(--brand-soft)]/70 dark:border-[var(--brand)] dark:bg-[var(--brand-soft)]'
-                    : 'border-neutral-200 bg-white hover:border-neutral-300 dark:border-neutral-800 dark:bg-[var(--surface)] dark:hover:border-neutral-700'
-                }`}
-              >
-                <div
-                  className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                    active
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'bg-[var(--brand-soft)] text-[var(--brand-ink)] dark:bg-neutral-800'
-                  }`}
-                >
-                  <Icon className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="tool-item-title">{t.label}</p>
-                  <p className="tool-item-description">
-                    {t.desc}
-                  </p>
-                </div>
-              </motion.button>
-            );
-          })}
-        </div>
-      </div>
+      <label className="tool-selector">
+        <span>PDF tool</span>
+        <select
+          className="glass-input"
+          value={activeTool}
+          onChange={(event) => selectTool(event.target.value)}
+        >
+          {TOOLS.map((tool) => (
+            <option key={tool.id} value={tool.id}>{tool.label}</option>
+          ))}
+        </select>
+      </label>
 
       <div className="tool-workspace space-y-6 rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-[var(--surface)]">
         <div>

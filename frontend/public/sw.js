@@ -1,4 +1,4 @@
-const SHELL = 'openin-shell-v3';
+const SHELL = 'openin-shell-v5';
 
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
