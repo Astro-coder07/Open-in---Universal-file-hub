@@ -254,8 +254,21 @@ def test_pdf_lists_and_repeated_marginals_keep_structure():
     assert "5. Next numbered item" in markdown
     assert "a) First letter item" in markdown
     assert "b) Second letter item" in markdown
-    assert "Repeated running header" not in markdown
-    assert "Repeated footer" not in markdown
+    assert markdown.count("Repeated running header") == 2
+    assert markdown.count("Repeated footer") == 2
+
+
+def test_pdf_markdown_keeps_repeated_table_headings():
+    with fitz.open() as pdf:
+        for index in range(2):
+            page = pdf.new_page(width=600, height=800)
+            page.insert_text((60, 35), "Product Qty", fontsize=9)
+            page.insert_text((60, 80), f"Notebook {index + 1}", fontsize=11)
+        source = pdf.tobytes()
+
+    markdown = fidelity.pdf_to_markdown(source).decode("utf-8")
+
+    assert markdown.count("Product Qty") == 2
 
 
 def test_pdf_text_deduplicates_overlaid_fake_bold_text():
@@ -616,6 +629,28 @@ def test_pdf_to_txt_uses_ocr_text_blocks(monkeypatch):
 
     text = convert_file(source, "pdf", "txt").decode("utf-8")
     assert text == "OCR TEST 12345"
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract is installed in the production Docker image")
+@pytest.mark.parametrize("converter", [fidelity.pdf_to_docx, fidelity.pdf_to_markdown])
+def test_pdf_converters_extract_ocr_blocks_once_per_page(monkeypatch, converter):
+    with fitz.open(stream=sample_scanned_pdf(), filetype="pdf") as scanned, fitz.open() as pdf:
+        pdf.insert_pdf(scanned)
+        pdf.insert_pdf(scanned)
+        source = pdf.tobytes()
+
+    calls = {}
+    original_page_blocks = fidelity._page_blocks
+
+    def counted_page_blocks(page):
+        calls[page.number] = calls.get(page.number, 0) + 1
+        return original_page_blocks(page)
+
+    monkeypatch.setattr(fidelity, "_page_blocks", counted_page_blocks)
+
+    converter(source)
+
+    assert calls == {0: 1, 1: 1}
 
 
 @pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract is installed in the production Docker image")

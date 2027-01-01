@@ -592,16 +592,16 @@ def _append_pdf_line(paragraph, line, prefix_length=0, separate=False):
         previous = span
 
 
-def _repeated_page_marginals(pdf):
+def _repeated_page_marginals(pdf, blocks_by_page):
     if len(pdf) < 2:
         return {"header": [], "footer": []}
 
     occurrences = {"header": {}, "footer": {}}
     samples = {"header": {}, "footer": {}}
-    for page_index, page in enumerate(pdf):
+    for page_index, (page, blocks) in enumerate(zip(pdf, blocks_by_page)):
         top_limit = page.rect.height * 0.15
         bottom_limit = page.rect.height * 0.85
-        for block in _page_blocks(page):
+        for block in blocks:
             if block.get("type") != 0:
                 continue
             for line in block.get("lines", []):
@@ -671,12 +671,13 @@ def pdf_to_docx(data):
         if not len(pdf):
             raise ValueError("PDF has no pages.")
         body = _body_size(pdf)
+        blocks_by_page = [_page_blocks(page) for page in pdf]
         first = pdf[0]
-        marginals = _repeated_page_marginals(pdf)
+        marginals = _repeated_page_marginals(pdf, blocks_by_page)
         section = output.sections[0]
         section.page_width, section.page_height = Pt(first.rect.width), Pt(first.rect.height)
         _set_section_marginals(section, marginals)
-        first_blocks = _without_repeated_marginals(_page_blocks(first), first, marginals)
+        first_blocks = _without_repeated_marginals(blocks_by_page[0], first, marginals)
         left, right = _page_bounds(first_blocks, first.rect.width)
         section.left_margin = Pt(max(24, min(100, left)))
         section.right_margin = Pt(max(24, min(100, first.rect.width - right)))
@@ -695,7 +696,7 @@ def pdf_to_docx(data):
                 else:
                     output.add_page_break()
             blocks = first_blocks if index == 0 else _without_repeated_marginals(
-                _page_blocks(page), page, marginals
+                blocks_by_page[index], page, marginals
             )
             left, right = _page_bounds(blocks, page.rect.width)
             tables = []
@@ -803,8 +804,8 @@ def pdf_to_markdown(data):
     pages = []
     with open_pdf_checked(data) as pdf:
         body = _body_size(pdf)
-        marginals = _repeated_page_marginals(pdf)
-        for page in pdf:
+        blocks_by_page = [_page_blocks(page) for page in pdf]
+        for page, page_blocks in zip(pdf, blocks_by_page):
             parts = []
             tables = []
             try:
@@ -812,8 +813,7 @@ def pdf_to_markdown(data):
                     tables = [(fitz.Rect(t.bbox), t.extract()) for t in page.find_tables().tables]
             except (ValueError, RuntimeError, AttributeError):
                 pass
-            blocks = _without_repeated_marginals(_page_blocks(page), page, marginals)
-            elements = [(fitz.Rect(b["bbox"]), "block", b) for b in blocks]
+            elements = [(fitz.Rect(b["bbox"]), "block", b) for b in page_blocks]
             elements += [(rect, "table", rows) for rect, rows in tables if rows]
             elements = _reading_order(elements, page.rect.width)
             for rect, kind, block in elements:
