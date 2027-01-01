@@ -40,6 +40,8 @@ html.dark {
   input[type="range"], input[type="checkbox"] { accent-color: var(--brand); }
 }
 .app-shell { background: var(--page); color: var(--ink); }
+.install-button { background: var(--brand); color: var(--page); }
+.install-button:hover { background: var(--brand-hover); }
 .app-shell > header {
   position: sticky; top: 0; z-index: 10;
   background: var(--surface); border-color: var(--line);
