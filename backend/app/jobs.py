@@ -8,6 +8,7 @@ from typing import Any
 from .config import settings
 from .converters import convert_file
 from .compressor import compress_file
+from .pdf_validation import open_pdf_checked
 
 
 def safe_basename(name: str | None, default: str = "file") -> str:
@@ -34,6 +35,7 @@ class JobRecord:
     result_path: str | None = None
     result_name: str | None = None
     result_size_bytes: int | None = None
+    warning: str | None = None
     error: str | None = None
     created_at: float = field(default_factory=time.time)
 
@@ -88,10 +90,21 @@ class JobManager:
             job.progress = 30
             with open(src.path, "rb") as f:
                 data = f.read()
+            if src.file_type == "pdf":
+                with open_pdf_checked(data):
+                    pass
+            warnings = []
             out_bytes = await asyncio.wait_for(
-                asyncio.to_thread(convert_file, data, src.file_type, target_type),
+                asyncio.to_thread(
+                    convert_file,
+                    data,
+                    src.file_type,
+                    target_type,
+                    warning_callback=warnings.append,
+                ),
                 timeout=settings.job_timeout_seconds,
             )
+            job.warning = warnings[0] if warnings else None
             base = src.name.rsplit(".", 1)[0] if "." in src.name else src.name
             out_name = f"{base}.{target_type}"
             out_path = os.path.join(settings.storage_dir, f"{job_id}_{out_name}")
@@ -121,10 +134,18 @@ class JobManager:
             job.progress = 30
             with open(src.path, "rb") as f:
                 data = f.read()
+            if src.file_type == "pdf":
+                with open_pdf_checked(data):
+                    pass
             out_bytes = await asyncio.wait_for(
                 asyncio.to_thread(compress_file, data, src.file_type, level, target_kb),
                 timeout=settings.job_timeout_seconds,
             )
+            if target_kb is not None and len(out_bytes) > target_kb * 1024:
+                job.warning = (
+                    f"Target size of {target_kb} KB could not be reached; "
+                    f"the output is {len(out_bytes) / 1024:.1f} KB."
+                )
             out_name = f"compressed_{src.name}"
             out_path = os.path.join(settings.storage_dir, f"{job_id}_{out_name}")
             with open(out_path, "wb") as f:
@@ -152,6 +173,8 @@ class JobManager:
                 "name": job.result_name,
                 "size_bytes": job.result_size_bytes,
             }
+            if job.warning:
+                result["warning"] = job.warning
         return {
             "job_id": job.job_id,
             "status": job.status,

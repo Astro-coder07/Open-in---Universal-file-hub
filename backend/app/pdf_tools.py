@@ -5,14 +5,25 @@ from io import BytesIO
 from typing import Any
 
 import fitz  # PyMuPDF
-from PIL import Image
 
 from .converters import convert_file
+from .image_utils import composite_on_white, has_transparency, open_oriented_image
+from .pdf_validation import open_pdf_checked
+from .text_utils import decode_text
 
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "emails": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-    "phones": re.compile(r"(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}|\b\d{10}\b)"),
-    "cards_or_ids": re.compile(r"\b(?:\d{4}[\s-]?){3}\d{4}\b|\b\d{3}-\d{2}-\d{4}\b"),
+    "phones": re.compile(
+        r"(?<!\d)(?:\+?91[\s.-]*)?[6-9]\d{4}[\s.-]?\d{5}(?!\d)"
+        r"|(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}|\b\d{10}\b)"
+    ),
+    "cards_or_ids": re.compile(
+        r"\b(?:\d{4}[\s-]?){3}\d{4}\b"
+        r"|\b(?:\d{4}[\s.-]){2}\d{4}\b"
+        r"|\b\d{3}-\d{2}-\d{4}\b"
+        r"|\b[A-Z]{5}\d{4}[A-Z]\b",
+        re.IGNORECASE,
+    ),
 }
 
 
@@ -58,7 +69,7 @@ def inspect_file_xray(data: bytes, file_type: str) -> dict[str, Any]:
     text = ""
     if file_type == "pdf":
         try:
-            with fitz.open(stream=data, filetype="pdf") as doc:
+            with open_pdf_checked(data, allow_encrypted=True) as doc:
                 xray["encrypted"] = bool(doc.needs_pass)
                 if not doc.needs_pass:
                     xray["pages"] = len(doc)
@@ -77,7 +88,7 @@ def inspect_file_xray(data: bytes, file_type: str) -> dict[str, Any]:
             pass
     elif file_type in ("docx", "md", "txt", "html"):
         try:
-            text = data.decode("utf-8", errors="replace") if file_type in ("md", "txt", "html") else convert_file(data, file_type, "txt").decode("utf-8", errors="replace")
+            text = decode_text(data) if file_type in ("md", "txt", "html") else convert_file(data, file_type, "txt").decode("utf-8")
         except Exception:
             text = ""
 
@@ -90,7 +101,7 @@ def inspect_file_xray(data: bytes, file_type: str) -> dict[str, Any]:
 
 def split_pdf(data: bytes, pages_spec: str = "all") -> tuple[bytes, str]:
     """Split PDF. If pages_spec=='all', returns a ZIP of single-page PDFs; otherwise extracts selected pages into one PDF."""
-    with fitz.open(stream=data, filetype="pdf") as src:
+    with open_pdf_checked(data) as src:
         total = len(src)
         if total == 0:
             raise ValueError("PDF has no pages.")
@@ -116,7 +127,7 @@ def split_pdf(data: bytes, pages_spec: str = "all") -> tuple[bytes, str]:
 def rotate_pdf(data: bytes, angle: int = 90, pages_spec: str = "all") -> bytes:
     if angle not in (90, 180, 270):
         raise ValueError("Rotation angle must be 90, 180, or 270.")
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data) as doc:
         indices = _parse_page_spec(pages_spec, len(doc))
         for idx in indices:
             page = doc[idx]
@@ -127,7 +138,7 @@ def rotate_pdf(data: bytes, angle: int = 90, pages_spec: str = "all") -> bytes:
 def watermark_pdf(data: bytes, text: str = "CONFIDENTIAL", opacity: float = 0.22) -> bytes:
     clean_text = text.strip() or "CONFIDENTIAL"
     alpha = max(0.05, min(0.85, opacity))
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data) as doc:
         for page in doc:
             rect = page.rect
             font_size = max(24, min(64, int(rect.width / max(6, len(clean_text)) * 1.35)))
@@ -147,7 +158,7 @@ def watermark_pdf(data: bytes, text: str = "CONFIDENTIAL", opacity: float = 0.22
 
 
 def add_page_numbers(data: bytes, start_from: int = 1) -> bytes:
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data) as doc:
         total = len(doc)
         for i, page in enumerate(doc):
             label = f"{i + start_from} / {total + start_from - 1}"
@@ -167,7 +178,7 @@ def add_page_numbers(data: bytes, start_from: int = 1) -> bytes:
 def protect_pdf(data: bytes, password: str) -> bytes:
     if not password:
         raise ValueError("Password cannot be empty.")
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data) as doc:
         return doc.tobytes(
             encryption=fitz.PDF_ENCRYPT_AES_256,
             user_pw=password,
@@ -178,7 +189,7 @@ def protect_pdf(data: bytes, password: str) -> bytes:
 
 
 def unlock_pdf(data: bytes, password: str) -> bytes:
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data, allow_encrypted=True) as doc:
         if doc.needs_pass:
             if not doc.authenticate(password):
                 raise ValueError("Incorrect PDF password.")
@@ -190,9 +201,8 @@ def images_to_pdf(images: list[bytes]) -> bytes:
         raise ValueError("Upload at least 1 image.")
     out = fitz.open()
     for raw in images:
-        img = Image.open(BytesIO(raw))
-        if img.mode in ("RGBA", "P"):
-            img = img.convert("RGB")
+        img = open_oriented_image(raw)
+        img = composite_on_white(img) if has_transparency(img) else img.convert("RGB")
         buf = BytesIO()
         img.save(buf, format="JPEG", quality=92)
         w, h = img.size
@@ -207,24 +217,73 @@ def redact_pii_pdf(
     data: bytes,
     strip_metadata: bool = True,
     custom_terms: list[str] | None = None,
+    allow_unchecked_images: bool = False,
 ) -> tuple[bytes, dict[str, int]]:
     """Destructively redact PII (emails, phones, card/SSN numbers, custom terms) and strip metadata."""
-    stats = {"emails": 0, "phones": 0, "cards_or_ids": 0, "custom": 0, "metadata_stripped": 0}
+    stats = {
+        "emails": 0,
+        "phones": 0,
+        "cards_or_ids": 0,
+        "custom": 0,
+        "metadata_stripped": 0,
+        "images_unchecked": 0,
+        "image_pages": 0,
+    }
     terms = [t.strip() for t in (custom_terms or []) if t.strip()]
 
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data) as doc:
         for page in doc:
             page_text = page.get_text("text")
+            ocr_textpage = None
+            image_page = bool(page.get_images(full=True))
+            if image_page:
+                stats["image_pages"] += 1
+                try:
+                    ocr_textpage = page.get_textpage_ocr(language="eng", dpi=300, full=True)
+                    page_text = "\n".join(
+                        text for text in (page_text, ocr_textpage.extractText()) if text
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    ocr_textpage = None
+                if ocr_textpage is None or not page_text.strip():
+                    if not allow_unchecked_images:
+                        raise ValueError(
+                            f"Page {page.number + 1} contains images that could not be OCR-checked. "
+                            "Explicitly confirm that image text may remain unredacted to continue."
+                        )
+                    stats["images_unchecked"] += 1
+                    page_text = page.get_text("text")
+
+            search_textpages = [None]
+            if ocr_textpage is not None:
+                search_textpages.append(ocr_textpage)
+
+            def search_rectangles(term):
+                rectangles = []
+                for textpage in search_textpages:
+                    options = {"textpage": textpage} if textpage is not None else {}
+                    for rect in page.search_for(term, **options):
+                        area = rect.get_area()
+                        duplicate = any(
+                            area > 0
+                            and other.get_area() > 0
+                            and (rect & other).get_area() / min(area, other.get_area()) >= 0.65
+                            for other in rectangles
+                        )
+                        if not duplicate:
+                            rectangles.append(rect)
+                return rectangles
+
             found_rects = []
             for key, pat in PII_PATTERNS.items():
                 matches = set(pat.findall(page_text))
                 for m in matches:
-                    rects = page.search_for(m)
+                    rects = search_rectangles(m)
                     if rects:
                         stats[key] += len(rects)
                         found_rects.extend(rects)
             for term in terms:
-                rects = page.search_for(term)
+                rects = search_rectangles(term)
                 if rects:
                     stats["custom"] += len(rects)
                     found_rects.extend(rects)
@@ -232,7 +291,7 @@ def redact_pii_pdf(
             for r in found_rects:
                 page.add_redact_annot(r, fill=(0.06, 0.06, 0.08))
             if found_rects:
-                page.apply_redactions()
+                page.apply_redactions(images=2 if image_page else 0)
 
         if strip_metadata:
             old_meta = {k: v for k, v in (doc.metadata or {}).items() if v}
@@ -256,8 +315,8 @@ def compare_documents(
     """Compare text across two files (PDF/DOCX/MD/TXT/HTML) and return similarity + structured diff."""
     def _extract(data: bytes, ftype: str) -> str:
         if ftype == "txt":
-            return data.decode("utf-8", errors="replace")
-        return convert_file(data, ftype, "txt").decode("utf-8", errors="replace")
+            return decode_text(data)
+        return convert_file(data, ftype, "txt").decode("utf-8")
 
     text_a = _extract(data_a, type_a)
     text_b = _extract(data_b, type_b)

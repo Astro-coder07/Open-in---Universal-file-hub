@@ -38,6 +38,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
   // Tool-specific options
   const [stripMeta, setStripMeta] = useState(true);
   const [customTerms, setCustomTerms] = useState('');
+  const [allowUncheckedImages, setAllowUncheckedImages] = useState(false);
   const [pagesSpec, setPagesSpec] = useState('all');
   const [rotateAngle, setRotateAngle] = useState(90);
   const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL');
@@ -51,6 +52,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
     setActiveTool(id);
     setError(null);
     setDiffResult(null);
+    if (id !== 'redact') setAllowUncheckedImages(false);
   }
 
   async function handleRun() {
@@ -84,6 +86,7 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
         endpoint = '/pdf/redact-pii';
         fd.append('strip_metadata', String(stripMeta));
         fd.append('custom_terms', customTerms);
+        fd.append('allow_unchecked_images', String(allowUncheckedImages));
       } else if (activeTool === 'split') {
         endpoint = '/pdf/split';
         fd.append('pages', pagesSpec || 'all');
@@ -223,7 +226,10 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
               type="file"
               accept=".pdf,application/pdf"
               className="hidden"
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                setFile(e.target.files?.[0] || null);
+                setAllowUncheckedImages(false);
+              }}
             />
           </label>
         )}
@@ -239,6 +245,18 @@ export default function ToolsScreen({ initialTool = 'redact', onComplete }) {
                 className="accent-[var(--brand)]"
               />
               Strip hidden author, device & XMP metadata
+            </label>
+            <p className="text-amber-700 dark:text-amber-300">
+              Images are OCR-checked when possible. If OCR is unavailable or finds no text, the tool stops unless you explicitly allow image text to remain unredacted.
+            </p>
+            <label className="flex items-start gap-2 font-medium">
+              <input
+                type="checkbox"
+                checked={allowUncheckedImages}
+                onChange={(e) => setAllowUncheckedImages(e.target.checked)}
+                className="mt-0.5 accent-[var(--brand)]"
+              />
+              Continue if images cannot be checked; I understand image PII may remain visible.
             </label>
             <div className="space-y-1">
               <label className="block text-neutral-500 dark:text-neutral-400">

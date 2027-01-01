@@ -1,18 +1,27 @@
 import asyncio
 from io import BytesIO
+from pathlib import Path
+import shutil
 from unittest.mock import AsyncMock, patch
 import time
-from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from PIL import Image
+import fitz
+from PIL import Image, ImageDraw, ImageFont
+from docx import Document
 
 from app import main as main_module
 from app.config import settings
-from app.jobs import job_manager
 from app.main import app
+from app.jobs import job_manager
+from app.pdf_tools import redact_pii_pdf
+from app.pdf_tools import protect_pdf
+from app.pdf_validation import (
+    DAMAGED_PDF_MESSAGE,
+    PASSWORD_PROTECTED_PDF_MESSAGE,
+)
 
 
 @pytest.fixture(scope="module")
@@ -79,6 +88,32 @@ def test_convert_markdown_to_html_and_download(client: TestClient):
     assert b"<h1>Hello Open In</h1>" in dl.content
 
 
+def test_docx_pdf_fallback_warning_is_returned_to_user(client: TestClient):
+    source = Document()
+    source.add_paragraph("A Word document.")
+    source_bytes = BytesIO()
+    source.save(source_bytes)
+    uploaded = client.post(
+        "/analyze",
+        files={"file": ("notes.docx", source_bytes.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert uploaded.status_code == 200
+    file_id = uploaded.json()["file_id"]
+
+    warning = "Fallback PDF layout may differ."
+
+    def fake_convert(_data, _src_type, _dst_type, *, warning_callback=None):
+        warning_callback(warning)
+        return _make_sample_pdf_bytes(["Converted document"])
+
+    with patch("app.jobs.convert_file", side_effect=fake_convert):
+        started = client.post("/convert", json={"file_id": file_id, "to": "pdf"})
+        assert started.status_code == 200
+        job = _wait_for_job(client, started.json()["job_id"])
+
+    assert job["result"]["warning"] == warning
+
+
 def test_compress_image_target_kb(client: TestClient):
     png_bytes = _make_png_bytes(400, 400)
     res = client.post("/analyze", files={"file": ("photo.png", png_bytes, "image/png")})
@@ -90,6 +125,20 @@ def test_compress_image_target_kb(client: TestClient):
     job = _wait_for_job(client, comp.json()["job_id"])
     assert job["status"] == "done"
     assert job["result"]["size_bytes"] <= 10 * 1024
+
+
+def test_compress_job_reports_when_target_is_not_reached(client: TestClient):
+    png_bytes = _make_png_bytes(20, 20)
+    uploaded = client.post("/analyze", files={"file": ("tiny.png", png_bytes, "image/png")})
+    assert uploaded.status_code == 200
+    file_id = uploaded.json()["file_id"]
+
+    with patch("app.jobs.compress_file", return_value=b"x" * 2048):
+        started = client.post("/compress", json={"file_id": file_id, "level": "high", "target_kb": 1})
+        assert started.status_code == 200
+        job = _wait_for_job(client, started.json()["job_id"])
+
+    assert "Target size of 1 KB could not be reached" in job["result"]["warning"]
 
 
 def test_ai_missing_key_returns_401(client: TestClient):
@@ -206,6 +255,50 @@ def test_pdf_protect_and_unlock(client: TestClient):
         assert "Top Secret Content" in dec_doc[0].get_text("text")
 
 
+def test_pdf_routes_return_standard_errors_for_protected_and_damaged_files(client: TestClient):
+    protected = protect_pdf(_make_sample_pdf_bytes(["Protected content"]), "test-password")
+    protected_response = client.post(
+        "/pdf/watermark",
+        files={"file": ("protected.pdf", protected, "application/pdf")},
+    )
+    assert protected_response.status_code == 400
+    assert protected_response.json()["detail"] == PASSWORD_PROTECTED_PDF_MESSAGE
+
+    damaged = b"%PDF-1.7\nnot a valid PDF"
+    damaged_response = client.post(
+        "/pdf/split",
+        files={"file": ("damaged.pdf", damaged, "application/pdf")},
+    )
+    assert damaged_response.status_code == 400
+    assert damaged_response.json()["detail"] == DAMAGED_PDF_MESSAGE
+
+    analyze_damaged = client.post(
+        "/analyze",
+        files={"file": ("damaged.pdf", damaged, "application/pdf")},
+    )
+    assert analyze_damaged.status_code == 400
+    assert analyze_damaged.json()["detail"] == DAMAGED_PDF_MESSAGE
+
+
+def test_pdf_jobs_reject_password_protected_files_before_queueing(client: TestClient):
+    protected = protect_pdf(_make_sample_pdf_bytes(["Protected content"]), "test-password")
+    analyzed = client.post(
+        "/analyze",
+        files={"file": ("protected.pdf", protected, "application/pdf")},
+    )
+    assert analyzed.status_code == 200
+    assert analyzed.json()["xray"]["encrypted"] is True
+    file_id = analyzed.json()["file_id"]
+
+    converted = client.post("/convert", json={"file_id": file_id, "to": "txt"})
+    assert converted.status_code == 400
+    assert converted.json()["detail"] == PASSWORD_PROTECTED_PDF_MESSAGE
+
+    compressed = client.post("/compress", json={"file_id": file_id})
+    assert compressed.status_code == 400
+    assert compressed.json()["detail"] == PASSWORD_PROTECTED_PDF_MESSAGE
+
+
 def test_pdf_privacy_redactor(client: TestClient):
     import fitz
 
@@ -231,6 +324,203 @@ def test_pdf_privacy_redactor(client: TestClient):
         assert "john.doe@secret.org" not in text
         assert "ConfidentialProject" not in text
         assert not red_doc.metadata.get("author")
+
+
+def test_pdf_privacy_redactor_removes_indian_identifiers(client: TestClient):
+    examples = [
+        "+91 98765 43210",
+        "98765-43210",
+        "1234 5678 9012",
+        "1234.5678.9012",
+        "ABCDE1234F",
+    ]
+    pdf_bytes = _make_sample_pdf_bytes(examples)
+    res = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("indian-identifiers.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert res.status_code == 200
+    stats = res.json()["stats"]
+    assert stats["phones"] == 2
+    assert stats["cards_or_ids"] == 3
+
+    red_bytes = client.get(res.json()["result"]["download_url"]).content
+    with fitz.open(stream=red_bytes, filetype="pdf") as red_doc:
+        text = "\n".join(page.get_text("text") for page in red_doc)
+    assert all(example not in text for example in examples)
+
+
+def test_undefined_cp1252_byte_returns_friendly_text_errors(client: TestClient):
+    data = b"a" * 5000 + b"\x81"
+    analyzed = client.post(
+        "/analyze",
+        files={"file": ("legacy.txt", data, "text/plain")},
+    )
+    assert analyzed.status_code == 200
+    assert analyzed.json()["type"] == "txt"
+    file_id = analyzed.json()["file_id"]
+
+    text_response = client.get(f"/files/{file_id}/text")
+    assert text_response.status_code == 400
+    assert text_response.json()["detail"] == (
+        "Text file bytes could not be decoded as UTF-8, UTF-16, or Windows-1252."
+    )
+
+    started = client.post("/convert", json={"file_id": file_id, "to": "html"})
+    assert started.status_code == 200
+    job_id = started.json()["job_id"]
+    for _ in range(200):
+        response = client.get(f"/jobs/{job_id}")
+        assert response.status_code == 200
+        job = response.json()
+        if job["status"] in {"done", "failed"}:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("Job timed out after 10 seconds")
+    assert job["status"] == "failed"
+    assert job["error"] == text_response.json()["detail"]
+
+
+def test_pdf_privacy_redactor_refuses_image_only_scans(client: TestClient):
+    image = BytesIO()
+    Image.new("RGB", (300, 400), "white").save(image, format="PNG")
+    with fitz.open() as source:
+        page = source.new_page(width=300, height=400)
+        page.insert_image(page.rect, stream=image.getvalue())
+        scanned_pdf = source.tobytes()
+
+    res = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("scan.pdf", scanned_pdf, "application/pdf")},
+    )
+    assert res.status_code == 400
+    assert "could not be OCR-checked" in res.json()["detail"]
+    assert "Explicitly confirm" in res.json()["detail"]
+
+
+def test_pdf_privacy_redactor_requires_consent_if_image_ocr_fails(
+    client: TestClient,
+    monkeypatch,
+):
+    image = BytesIO()
+    Image.new("RGB", (300, 400), "white").save(image, format="PNG")
+    with fitz.open() as source:
+        page = source.new_page(width=300, height=400)
+        page.insert_text((20, 30), "Selectable text with user@example.com")
+        page.insert_image(fitz.Rect(20, 60, 280, 380), stream=image.getvalue())
+        mixed_pdf = source.tobytes()
+
+    def unavailable_ocr(_page, **_kwargs):
+        raise RuntimeError("Tesseract is unavailable")
+
+    monkeypatch.setattr(fitz.Page, "get_textpage_ocr", unavailable_ocr)
+    refused = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("mixed-page.pdf", mixed_pdf, "application/pdf")},
+    )
+    assert refused.status_code == 400
+    assert "Explicitly confirm" in refused.json()["detail"]
+
+    continued = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("mixed-page.pdf", mixed_pdf, "application/pdf")},
+        data={"allow_unchecked_images": "true"},
+    )
+    assert continued.status_code == 200
+    assert continued.json()["stats"]["images_unchecked"] == 1
+    assert "Image text may have been missed" in continued.json()["result"]["warning"]
+    assert "Check every page" in continued.json()["result"]["warning"]
+
+
+def test_pdf_privacy_redactor_ocr_redacts_matches_in_images(client: TestClient, monkeypatch):
+    image = BytesIO()
+    Image.new("RGB", (300, 200), "white").save(image, format="PNG")
+    with fitz.open() as scanned:
+        page = scanned.new_page(width=300, height=200)
+        page.insert_image(page.rect, stream=image.getvalue())
+        scanned_pdf = scanned.tobytes()
+
+    def fake_ocr(page, **_kwargs):
+        page.insert_text((30, 70), "user@example.com", fontsize=16)
+        return page.get_textpage()
+
+    monkeypatch.setattr(fitz.Page, "get_textpage_ocr", fake_ocr)
+    redacted_pdf, stats = redact_pii_pdf(scanned_pdf)
+
+    assert stats["emails"] == 1
+    assert stats["images_unchecked"] == 0
+    with fitz.open(stream=redacted_pdf, filetype="pdf") as redacted:
+        page = redacted[0]
+        rendered = page.get_pixmap()
+        image_result = Image.frombytes("RGB", (rendered.width, rendered.height), rendered.samples)
+        assert min(image_result.getpixel((40, 60))) < 80
+
+    response = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("image.pdf", scanned_pdf, "application/pdf")},
+    )
+    assert response.status_code == 200
+    warning = response.json()["result"]["warning"]
+    assert "Image text may have been missed" in warning
+    assert "Check every page" in warning
+
+
+def test_pdf_privacy_redactor_counts_native_and_ocr_match_once(monkeypatch):
+    image = BytesIO()
+    Image.new("RGB", (300, 200), "white").save(image, format="PNG")
+    with fitz.open() as source:
+        page = source.new_page(width=300, height=200)
+        page.insert_text((30, 70), "user@example.com", fontsize=16)
+        page.insert_image(fitz.Rect(0, 100, 300, 200), stream=image.getvalue())
+        pdf_bytes = source.tobytes()
+
+    original_search = fitz.Page.search_for
+
+    def fake_ocr(page, **_kwargs):
+        return page.get_textpage()
+
+    def slightly_shifted_ocr_search(page, text, *, textpage=None, **kwargs):
+        rectangles = original_search(page, text, textpage=textpage, **kwargs)
+        if textpage is not None:
+            return [fitz.Rect(rect.x0 + 0.5, rect.y0, rect.x1 + 0.5, rect.y1) for rect in rectangles]
+        return rectangles
+
+    monkeypatch.setattr(fitz.Page, "get_textpage_ocr", fake_ocr)
+    monkeypatch.setattr(fitz.Page, "search_for", slightly_shifted_ocr_search)
+    _, stats = redact_pii_pdf(pdf_bytes)
+
+    assert stats["emails"] == 1
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract is installed in the production Docker image")
+@pytest.mark.parametrize("scan_style", ["tilted", "faint"])
+def test_redaction_ocr_warns_for_mixed_tilted_and_faint_scans(client: TestClient, scan_style: str):
+    image = Image.new("RGB", (2400, 800), "white")
+    draw = ImageDraw.Draw(image)
+    color = (125, 125, 125) if scan_style == "faint" else "black"
+    draw.text((120, 300), "scan@example.com", fill=color, font=ImageFont.load_default(size=96))
+    if scan_style == "tilted":
+        image = image.rotate(-6, resample=Image.Resampling.BICUBIC, fillcolor="white")
+    encoded = BytesIO()
+    image.save(encoded, format="PNG")
+
+    with fitz.open() as scanned:
+        page = scanned.new_page(width=2400, height=800)
+        page.insert_image(page.rect, stream=encoded.getvalue())
+        page.insert_text((60, 70), "Typed contact: typed@example.com", fontsize=24)
+        scanned_pdf = scanned.tobytes()
+
+    response = client.post(
+        "/pdf/redact-pii",
+        files={"file": (f"{scan_style}-mixed.pdf", scanned_pdf, "application/pdf")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["stats"]["emails"] == 2
+    warning = response.json()["result"]["warning"]
+    assert "Image text may have been missed" in warning
+    assert "Check every page" in warning
 
 
 def test_compare_documents_and_images_to_pdf(client: TestClient):
