@@ -1,11 +1,14 @@
 """Layout-aware document conversion using PyMuPDF and python-docx."""
 import base64
 import html
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import unicodedata
 from collections import Counter
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +24,18 @@ from docx.shared import Inches, Pt, RGBColor
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 from PIL import Image
+
+from .text_utils import decode_text
+from .pdf_validation import open_pdf_checked
+
+
+logger = logging.getLogger(__name__)
+LIBREOFFICE_TIMEOUT_SECONDS = 90
+FALLBACK_LAYOUT_WARNING = (
+    "LibreOffice was unavailable or failed, so a fallback PDF renderer was used; "
+    "document layout may differ from the original."
+)
+_LIBREOFFICE_LOCK = threading.Lock()
 
 
 def _body_size(pdf):
@@ -60,6 +75,8 @@ def _span_run(paragraph, span):
     run.bold = bool(flags & 16) or "bold" in name.lower()
     run.italic = bool(flags & 2) or "italic" in name.lower() or "oblique" in name.lower()
     run.font.name = _font_name(name)
+    run._element.get_or_add_rPr().rFonts.set(qn("w:cs"), run.font.name)
+    run._element.get_or_add_rPr().rFonts.set(qn("w:eastAsia"), run.font.name)
     run.font.size = Pt(max(5, min(72, span["size"])))
     color = span.get("color", 0)
     run.font.color.rgb = RGBColor((color >> 16) & 255, (color >> 8) & 255, color & 255)
@@ -117,31 +134,549 @@ def _reading_order(elements, width):
     return result
 
 
-def _page_blocks(page):
-    blocks = page.get_text("dict", sort=True)["blocks"]
-    if any(b.get("type") == 1 for b in blocks) and not any(
-        b.get("type") == 0 and b.get("lines") for b in blocks
+def _table_cell_rects(page):
+    try:
+        if not page.get_drawings():
+            return []
+        tables = page.find_tables().tables
+        return [
+            fitz.Rect(cell)
+            for table in tables
+            for cell in table.cells
+            if cell
+        ]
+    except (AttributeError, RuntimeError, ValueError):
+        return []
+
+
+def _char_cell_id(char, cells):
+    if not cells:
+        return None
+    box = fitz.Rect(char["bbox"])
+    center = fitz.Point((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
+    return next((index for index, cell in enumerate(cells) if cell.contains(center)), None)
+
+
+def _raw_line_fragments(block, block_index, cells):
+    fragments = []
+    for line_index, line in enumerate(block.get("lines", [])):
+        chars = []
+        cell_ids = set()
+        size = max((span.get("size", 0) for span in line.get("spans", [])), default=0)
+        for span_index, span in enumerate(line.get("spans", [])):
+            for char_index, char in enumerate(span.get("chars", [])):
+                if not char.get("c") or not char.get("bbox") or not char.get("origin"):
+                    continue
+                cell_id = _char_cell_id(char, cells)
+                cell_ids.add(cell_id)
+                chars.append(
+                    {
+                        "char": char,
+                        "span": span,
+                        "source_id": (block_index, line_index, span_index),
+                        "cell_id": cell_id,
+                    }
+                )
+        if not chars:
+            continue
+        cell_id = next(iter(cell_ids)) if len(cell_ids) == 1 else frozenset(cell_ids)
+        box = fitz.Rect(line["bbox"])
+        fragments.append(
+            {
+                "chars": chars,
+                "size": size,
+                "dir": tuple(line.get("dir", (1.0, 0.0))),
+                "box": box,
+                "cell_id": cell_id,
+                "index": line_index,
+            }
+        )
+    return fragments
+
+
+def _fragment_x0(fragment):
+    return fragment["chars"][0]["char"]["origin"][0]
+
+
+def _fragment_y(fragment):
+    return fragment["chars"][0]["char"]["origin"][1]
+
+
+def _fragment_text(fragment):
+    return "".join(item["char"].get("c", "") for item in fragment["chars"])
+
+
+def _is_rtl_fragment(fragment):
+    return any(
+        unicodedata.bidirectional(item["char"].get("c", "")) in {"R", "AL", "AN"}
+        for item in fragment["chars"]
+    )
+
+
+def _is_duplicate_overlay(first, second):
+    if _fragment_text(first) != _fragment_text(second):
+        return False
+    if abs(_fragment_y(first) - _fragment_y(second)) > 1.5:
+        return False
+    smaller_area = min(first["box"].get_area(), second["box"].get_area())
+    return (
+        smaller_area > 0
+        and (first["box"] & second["box"]).get_area() / smaller_area >= 0.7
+    )
+
+
+def _needs_gap_space(left, right, size):
+    left_char = left["char"]
+    right_char = right["char"]
+    gap = right_char["bbox"][0] - left_char["bbox"][2]
+    return (
+        gap > 0.18 * size
+        and not left_char.get("c", "").isspace()
+        and not right_char.get("c", "").isspace()
+    )
+
+
+def _space_fragment(source):
+    char = source["char"]
+    return {
+        "char": {"c": " ", "origin": char["origin"], "bbox": char["bbox"]},
+        "span": source["span"],
+        "source_id": source["source_id"],
+        "cell_id": source["cell_id"],
+    }
+
+
+def _repair_baseline_fragments(fragments):
+    if any(_is_rtl_fragment(fragment) for fragment in fragments):
+        return fragments
+
+    hosts = []
+    seen = []
+    for index, fragment in sorted(
+        enumerate(fragments), key=lambda item: _fragment_x0(item[1])
     ):
+        if any(_is_duplicate_overlay(existing, fragment) for existing in seen):
+            continue
+        seen.append(fragment)
+        size = fragment["size"]
+        host = next(
+            (
+                candidate
+                for candidate in hosts
+                if candidate["dir"] == (1.0, 0.0)
+                and fragment["dir"] == (1.0, 0.0)
+                and abs(_fragment_y(candidate) - _fragment_y(fragment)) <= 1.5
+                and candidate["cell_id"] == fragment["cell_id"]
+                and fragment["box"].x0 - candidate["box"].x1 <= 1.5 * size
+            ),
+            None,
+        )
+        if host is None:
+            hosts.append({**fragment, "index": index})
+            continue
+
+        chars = host["chars"]
+        x0 = _fragment_x0(fragment)
+        position = next(
+            (
+                char_index
+                for char_index, item in enumerate(chars)
+                if item["char"]["origin"][0] > x0
+            ),
+            len(chars),
+        )
+        new_chars = list(fragment["chars"])
+        if position:
+            left = chars[position - 1]
+            if _needs_gap_space(left, new_chars[0], size):
+                new_chars.insert(0, _space_fragment(left))
+        if position < len(chars):
+            right = chars[position]
+            if _needs_gap_space(new_chars[-1], right, size):
+                new_chars.append(_space_fragment(new_chars[-1]))
+
+        host["chars"] = chars[:position] + new_chars + chars[position:]
+        host["box"] |= fragment["box"]
+        host["index"] = min(host["index"], index)
+    return sorted(hosts, key=lambda host: host["index"])
+
+
+def _host_to_line(host):
+    spans = []
+    for item in host["chars"]:
+        char = item["char"]
+        text = char.get("c", "")
+        source_id = item["source_id"]
+        if spans and spans[-1].get("_source_id") == source_id:
+            spans[-1]["text"] += text
+            spans[-1]["bbox"] = tuple(
+                fitz.Rect(spans[-1]["bbox"]) | fitz.Rect(char["bbox"])
+            )
+        else:
+            span = {
+                key: value
+                for key, value in item["span"].items()
+                if key != "chars"
+            }
+            span.update(
+                {
+                    "text": text,
+                    "bbox": tuple(fitz.Rect(char["bbox"])),
+                    "_source_id": source_id,
+                }
+            )
+            spans.append(span)
+    for span in spans:
+        span.pop("_source_id", None)
+    return {
+        "bbox": tuple(host["box"]),
+        "spans": spans,
+        "_baseline": _fragment_y(host),
+        "_table_cell": host["cell_id"],
+        "_character_ordered": True,
+    }
+
+
+def _normalized_raw_block(block, block_index, cells):
+    if block.get("type") != 0:
+        return block
+    fragments = _raw_line_fragments(block, block_index, cells)
+    if not fragments:
+        normalized = dict(block)
+        normalized["lines"] = [
+            {
+                **line,
+                "spans": [
+                    {
+                        **span,
+                        "text": "".join(char.get("c", "") for char in span.get("chars", [])),
+                    }
+                    for span in line.get("spans", [])
+                ],
+            }
+            for line in block.get("lines", [])
+        ]
+        return normalized
+
+    lines = [
+        _host_to_line(host)
+        for host in _repair_baseline_fragments(fragments)
+    ]
+    normalized = dict(block)
+    normalized["lines"] = lines
+    box = fitz.Rect(lines[0]["bbox"])
+    for line in lines[1:]:
+        box |= fitz.Rect(line["bbox"])
+    normalized["bbox"] = tuple(box)
+    return normalized
+
+
+def _normalize_rawdict_blocks(blocks, cells=()):
+    return [
+        _normalized_raw_block(block, index, cells)
+        for index, block in enumerate(blocks)
+    ]
+
+
+def _page_blocks(page):
+    blocks = page.get_text("rawdict", sort=True)["blocks"]
+    images = [block for block in blocks if block.get("type") == 1]
+    has_text = any(block.get("type") == 0 and block.get("lines") for block in blocks)
+    if images and not has_text:
         try:
             ocr = page.get_textpage_ocr(language="eng", dpi=150, full=True)
-            recovered = page.get_text("dict", textpage=ocr, flags=fitz.TEXTFLAGS_TEXT)["blocks"]
+            recovered = page.get_text("rawdict", textpage=ocr)["blocks"]
             if recovered:
-                return recovered
+                blocks = recovered + images
         except (RuntimeError, ValueError):
             pass
-    return blocks
+    cells = _table_cell_rects(page)
+    return _normalize_rawdict_blocks(blocks, cells)
+
+
+_PDF_BULLET_GLYPHS = {
+    "\uf0b7": "•",
+    "\uf0a7": "▪",
+    "\uf0a8": "◦",
+    "\uf0d8": "➢",
+}
+_LIST_BULLETS = frozenset("•●◦▪▫‣⁃■○-*+")
+_NUMBERED_LIST_PREFIX = re.compile(
+    r"^\s*((?:\d+|[ivxlcdm]{1,8}|[a-z])[.)])(\s+)(?=\S)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_pdf_glyphs(text):
+    return "".join(_PDF_BULLET_GLYPHS.get(char, char) for char in text)
+
+
+def _ordered_line_spans(line):
+    spans = list(line.get("spans", []))
+    if line.get("_character_ordered"):
+        return spans
+    if spans and all(span.get("bbox") for span in spans):
+        return sorted(spans, key=lambda span: (span["bbox"][0], span["bbox"][1]))
+    return spans
+
+
+def _needs_span_space(previous, current):
+    previous_box = previous.get("bbox")
+    current_box = current.get("bbox")
+    previous_text = previous.get("text", "")
+    current_text = current.get("text", "")
+    if (
+        not previous_box
+        or not current_box
+        or not previous_text
+        or not current_text
+        or previous_text[-1].isspace()
+        or current_text[0].isspace()
+    ):
+        return False
+    gap = current_box[0] - previous_box[2]
+    size = max(previous.get("size", 0), current.get("size", 0))
+    return gap > max(1.0, size * 0.16)
+
+
+def _pdf_line_text(line):
+    spans = _ordered_line_spans(line)
+    parts = []
+    previous = None
+    for span in spans:
+        if previous is not None and _needs_span_space(previous, span):
+            parts.append(" ")
+        parts.append(span["text"])
+        previous = span
+    return _normalize_pdf_glyphs("".join(parts))
+
+
+def pdf_page_text(page):
+    """Extract page text using the same baseline-aware character reconstruction as conversions."""
+    blocks = _page_blocks(page)
+    elements = [
+        (fitz.Rect(block.get("bbox", (0, 0, 0, 0))), block)
+        for block in blocks
+        if block.get("type") == 0 and block.get("lines")
+    ]
+    lines = []
+    for _rect, block in _reading_order(elements, page.rect.width):
+        lines.extend(
+            text
+            for text in (_pdf_line_text(line) for line in block["lines"])
+            if text.strip()
+        )
+    return "\n".join(lines)
+
+
+def _list_item_prefix(text):
+    normalized = _normalize_pdf_glyphs(text)
+    leading = len(normalized) - len(normalized.lstrip())
+    if leading < len(normalized) and normalized[leading] in _LIST_BULLETS:
+        end = leading + 1
+        if end == len(normalized) or not normalized[end].isspace():
+            return None
+        while end < len(normalized) and normalized[end].isspace():
+            end += 1
+        if end < len(normalized):
+            return "List Bullet", end, normalized[leading]
+    return None
+
+
+def _numbering_values(marker):
+    token = marker[:-1].lower()
+    if token.isdigit():
+        return [("number", int(token))]
+
+    values = []
+    if len(token) == 1 and token.isalpha():
+        values.append(("letter", ord(token) - ord("a") + 1))
+    roman_values = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+    if token and all(char in roman_values for char in token):
+        total = 0
+        previous = 0
+        for char in reversed(token):
+            value = roman_values[char]
+            total += -value if value < previous else value
+            previous = max(previous, value)
+        values.append(("roman", total))
+    return values
+
+
+def _list_item_prefixes(lines):
+    prefixes = []
+    numbered = []
+    for line in lines:
+        text = _pdf_line_text(line)
+        bullet = _list_item_prefix(text)
+        match = _NUMBERED_LIST_PREFIX.match(text) if bullet is None else None
+        prefixes.append(bullet)
+        numbered.append(
+            (match.end(), match.group(1))
+            if match
+            else None
+        )
+
+    def follows(previous, current):
+        previous_values = _numbering_values(previous[1])
+        current_values = _numbering_values(current[1])
+        return any(
+            kind == next_kind and value + 1 == next_value
+            for kind, value in previous_values
+            for next_kind, next_value in current_values
+        )
+
+    def wrapped_lines_between(start, end):
+        if end == start + 1:
+            return True
+        start_box = lines[start].get("bbox")
+        end_box = lines[end].get("bbox")
+        if not start_box or not end_box or abs(end_box[0] - start_box[0]) > 8:
+            return False
+        previous_y = start_box[1]
+        for line_index in range(start + 1, end):
+            line = lines[line_index]
+            text = _pdf_line_text(line)
+            box = line.get("bbox")
+            if (
+                not text.strip()
+                or _list_item_prefix(text)
+                or _NUMBERED_LIST_PREFIX.match(text)
+                or not box
+                or box[0] <= start_box[0] + 8
+                or box[1] < previous_y
+            ):
+                return False
+            previous_y = box[1]
+        return end_box[1] > previous_y
+
+    numbered_indices = [index for index, item in enumerate(numbered) if item]
+    sequence_start = 0
+    while sequence_start < len(numbered_indices):
+        sequence = [numbered_indices[sequence_start]]
+        while sequence_start + 1 < len(numbered_indices):
+            current_index = sequence[-1]
+            next_index = numbered_indices[sequence_start + 1]
+            if not follows(numbered[current_index], numbered[next_index]):
+                break
+            if not wrapped_lines_between(current_index, next_index):
+                break
+            sequence.append(next_index)
+            sequence_start += 1
+        if len(sequence) >= 2:
+            for item_index in sequence:
+                prefix_length, marker = numbered[item_index]
+                prefixes[item_index] = "List Number", prefix_length, marker
+        sequence_start += 1
+    return prefixes
+
+
+def _append_pdf_line(paragraph, line, prefix_length=0, separate=False):
+    if separate:
+        paragraph.add_run(" ")
+    remaining = prefix_length
+    previous = None
+    for span in _ordered_line_spans(line):
+        text = _normalize_pdf_glyphs(span["text"])
+        if previous is not None and _needs_span_space(previous, span):
+            if remaining:
+                remaining -= 1
+            else:
+                paragraph.add_run(" ")
+        if remaining:
+            skipped = min(remaining, len(text))
+            text = text[skipped:]
+            remaining -= skipped
+        if text:
+            _span_run(paragraph, {**span, "text": text})
+        previous = span
+
+
+def _repeated_page_marginals(pdf):
+    if len(pdf) < 2:
+        return {"header": [], "footer": []}
+
+    occurrences = {"header": {}, "footer": {}}
+    samples = {"header": {}, "footer": {}}
+    for page_index, page in enumerate(pdf):
+        top_limit = page.rect.height * 0.15
+        bottom_limit = page.rect.height * 0.85
+        for block in _page_blocks(page):
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines", []):
+                text = _pdf_line_text(line).strip()
+                key = " ".join(text.split()).casefold()
+                if not key:
+                    continue
+                bbox = line["bbox"]
+                role = "header" if bbox[3] <= top_limit else "footer" if bbox[1] >= bottom_limit else None
+                if not role:
+                    continue
+                occurrences[role].setdefault(key, set()).add(page_index)
+                samples[role].setdefault(key, (text, bbox[1], bbox[0]))
+
+    minimum_pages = len(pdf)
+    result = {}
+    for role in ("header", "footer"):
+        repeated = [key for key, pages in occurrences[role].items() if len(pages) >= minimum_pages]
+        result[role] = [
+            (key, samples[role][key][0])
+            for key in sorted(repeated, key=lambda value: samples[role][value][1:])
+        ]
+    return result
+
+
+def _without_repeated_marginals(blocks, page, marginals):
+    margin_keys = {role: {key for key, _ in marginals[role]} for role in ("header", "footer")}
+    filtered = []
+    for block in blocks:
+        if block.get("type") != 0:
+            filtered.append(block)
+            continue
+        retained = []
+        for line in block.get("lines", []):
+            text = _pdf_line_text(line).strip()
+            key = " ".join(text.split()).casefold()
+            bbox = line["bbox"]
+            role = "header" if bbox[3] <= page.rect.height * 0.15 else (
+                "footer" if bbox[1] >= page.rect.height * 0.85 else None
+            )
+            if role and key in margin_keys[role]:
+                continue
+            retained.append(line)
+        if retained:
+            block["lines"] = retained
+            rects = [fitz.Rect(line["bbox"]) for line in retained]
+            block["bbox"] = (
+                min(rect.x0 for rect in rects),
+                min(rect.y0 for rect in rects),
+                max(rect.x1 for rect in rects),
+                max(rect.y1 for rect in rects),
+            )
+            filtered.append(block)
+    return filtered
+
+
+def _set_section_marginals(section, marginals):
+    for role, part in (("header", section.header), ("footer", section.footer)):
+        text = "\n".join(value for _, value in marginals[role])
+        if text:
+            part.paragraphs[0].text = text
 
 
 def pdf_to_docx(data):
     output = Document()
-    with fitz.open(stream=data, filetype="pdf") as pdf:
+    with open_pdf_checked(data) as pdf:
         if not len(pdf):
             raise ValueError("PDF has no pages.")
         body = _body_size(pdf)
         first = pdf[0]
+        marginals = _repeated_page_marginals(pdf)
         section = output.sections[0]
         section.page_width, section.page_height = Pt(first.rect.width), Pt(first.rect.height)
-        first_blocks = first.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)["blocks"]
+        _set_section_marginals(section, marginals)
+        first_blocks = _without_repeated_marginals(_page_blocks(first), first, marginals)
         left, right = _page_bounds(first_blocks, first.rect.width)
         section.left_margin = Pt(max(24, min(100, left)))
         section.right_margin = Pt(max(24, min(100, first.rect.width - right)))
@@ -156,9 +691,12 @@ def pdf_to_docx(data):
                 if abs(section.page_width.pt - page.rect.width) > 1 or abs(section.page_height.pt - page.rect.height) > 1:
                     section = output.add_section(WD_SECTION.NEW_PAGE)
                     section.page_width, section.page_height = Pt(page.rect.width), Pt(page.rect.height)
+                    _set_section_marginals(section, marginals)
                 else:
                     output.add_page_break()
-            blocks = _page_blocks(page)
+            blocks = first_blocks if index == 0 else _without_repeated_marginals(
+                _page_blocks(page), page, marginals
+            )
             left, right = _page_bounds(blocks, page.rect.width)
             tables = []
             try:
@@ -197,6 +735,47 @@ def pdf_to_docx(data):
                 size = max(s["size"] for s in spans)
                 bold = sum(len(s["text"]) for s in spans if s.get("flags", 0) & 16) >= .8 * sum(len(s["text"]) for s in spans)
                 level = _heading(size, body, bold, len(text))
+                list_items = _list_item_prefixes(lines)
+                if any(list_items):
+                    normal_para = None
+                    active_list = None
+                    previous = ""
+                    for line, list_item in zip(lines, list_items):
+                        line_rect = fitz.Rect(line["bbox"])
+                        if list_item:
+                            style, prefix_length, _marker = list_item
+                            para = output.add_paragraph(
+                                style=style if style == "List Bullet" else None
+                            )
+                            if style == "List Number":
+                                para.add_run(f"{_marker} ")
+                            para.alignment = _alignment(line_rect, page.rect.width, left, right)
+                            para.paragraph_format.space_before = Pt(0)
+                            para.paragraph_format.space_after = Pt(5)
+                            _append_pdf_line(para, line, prefix_length)
+                            active_list = (para, line_rect.x0, line_rect.y0)
+                            normal_para = None
+                            previous = ""
+                        elif active_list and line_rect.x0 > active_list[1] + 8 and line_rect.y0 > active_list[2]:
+                            _append_pdf_line(active_list[0], line, separate=True)
+                            active_list = (active_list[0], active_list[1], line_rect.y0)
+                        else:
+                            active_list = None
+                            if normal_para is None:
+                                normal_para = output.add_paragraph(style=f"Heading {level}" if level else None)
+                                normal_para.alignment = _alignment(rect, page.rect.width, left, right)
+                                normal_para.paragraph_format.space_before = Pt(0)
+                                normal_para.paragraph_format.space_after = Pt(5 if not level else 8)
+                            current = _pdf_line_text(line)
+                            separate = bool(
+                                previous and current
+                                and not previous.endswith((" ", "-"))
+                                and not current.startswith(" ")
+                            )
+                            _append_pdf_line(normal_para, line, separate=separate)
+                            previous = current
+                    continue
+
                 para = output.add_paragraph(style=f"Heading {level}" if level else None)
                 para.alignment = _alignment(rect, page.rect.width, left, right)
                 if not level and len(lines) >= 3:
@@ -207,12 +786,13 @@ def pdf_to_docx(data):
                 para.paragraph_format.space_after = Pt(5 if not level else 8)
                 previous = ""
                 for line in lines:
-                    line_spans = line["spans"]
-                    current = "".join(s["text"] for s in line_spans)
-                    if previous and current and not previous.endswith((" ", "-")) and not current.startswith(" "):
-                        para.add_run(" ")
-                    for span in line_spans:
-                        _span_run(para, span)
+                    current = _pdf_line_text(line)
+                    separate = bool(
+                        previous and current
+                        and not previous.endswith((" ", "-"))
+                        and not current.startswith(" ")
+                    )
+                    _append_pdf_line(para, line, separate=separate)
                     previous = current
     out = BytesIO()
     output.save(out)
@@ -221,8 +801,9 @@ def pdf_to_docx(data):
 
 def pdf_to_markdown(data):
     pages = []
-    with fitz.open(stream=data, filetype="pdf") as pdf:
+    with open_pdf_checked(data) as pdf:
         body = _body_size(pdf)
+        marginals = _repeated_page_marginals(pdf)
         for page in pdf:
             parts = []
             tables = []
@@ -231,9 +812,11 @@ def pdf_to_markdown(data):
                     tables = [(fitz.Rect(t.bbox), t.extract()) for t in page.find_tables().tables]
             except (ValueError, RuntimeError, AttributeError):
                 pass
-            elements = [(fitz.Rect(b["bbox"]), "block", b) for b in _page_blocks(page)]
+            blocks = _without_repeated_marginals(_page_blocks(page), page, marginals)
+            elements = [(fitz.Rect(b["bbox"]), "block", b) for b in blocks]
             elements += [(rect, "table", rows) for rect, rows in tables if rows]
-            for rect, kind, block in _reading_order(elements, page.rect.width):
+            elements = _reading_order(elements, page.rect.width)
+            for rect, kind, block in elements:
                 if kind == "table":
                     columns = max(map(len, block))
                     if columns:
@@ -252,10 +835,16 @@ def pdf_to_markdown(data):
                 level = _heading(max(s["size"] for s in spans), body,
                                  any(s.get("flags", 0) & 16 for s in spans), sum(len(s["text"]) for s in spans))
                 formatted = []
-                for line in lines:
+                list_items = _list_item_prefixes(lines)
+                for line, list_item in zip(lines, list_items):
                     chunks = []
+                    remaining = list_item[1] if list_item else 0
                     for span in line["spans"]:
-                        text = span["text"]
+                        text = _normalize_pdf_glyphs(span["text"])
+                        if remaining:
+                            skipped = min(remaining, len(text))
+                            text = text[skipped:]
+                            remaining -= skipped
                         if not text.strip():
                             chunks.append(text)
                             continue
@@ -267,8 +856,13 @@ def pdf_to_markdown(data):
                             chunks.append(leading + marker + text.strip() + marker + trailing)
                         else:
                             chunks.append(text)
-                    formatted.append("".join(chunks).strip())
-                value = " ".join(formatted).strip()
+                    line_value = "".join(chunks).strip()
+                    if list_item and line_value:
+                        prefix = "- " if list_item[0] == "List Bullet" else list_item[2] + " "
+                        line_value = prefix + line_value
+                    formatted.append(line_value)
+                joiner = "\n" if any(list_items) else " "
+                value = joiner.join(formatted).strip()
                 parts.append(("#" * level + " " if level else "") + value)
             pages.append("\n\n".join(parts))
     return "\n\n---\n\n".join(pages).encode("utf-8")
@@ -341,7 +935,7 @@ def _apply_inline(paragraph, node, style=None):
 
 
 def html_to_docx(data):
-    soup = BeautifulSoup(data.decode("utf-8", errors="replace"), "html.parser")
+    soup = BeautifulSoup(decode_text(data), "html.parser")
     doc = Document()
     alignments = {"center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT,
                   "justify": WD_ALIGN_PARAGRAPH.JUSTIFY, "left": WD_ALIGN_PARAGRAPH.LEFT}
@@ -456,7 +1050,7 @@ def docx_to_text(data):
     return "\n".join(parts).encode("utf-8")
 
 
-def docx_to_pdf(data, css):
+def docx_to_pdf(data, css, warning_callback=None):
     office = shutil.which("soffice") or shutil.which("libreoffice")
     if not office and os.name == "nt":
         candidate = Path("C:/Program Files/LibreOffice/program/soffice.exe")
@@ -468,14 +1062,19 @@ def docx_to_pdf(data, css):
             source.write_bytes(data)
             profile = (Path(folder) / "profile").as_uri()
             try:
-                subprocess.run([office, "-env:UserInstallation=" + profile, "--headless",
-                                "--convert-to", "pdf", "--outdir", folder, str(source)],
-                               capture_output=True, timeout=90, check=True)
+                with _LIBREOFFICE_LOCK:
+                    subprocess.run([office, "-env:UserInstallation=" + profile, "--headless",
+                                    "--convert-to", "pdf", "--outdir", folder, str(source)],
+                                   capture_output=True, timeout=LIBREOFFICE_TIMEOUT_SECONDS, check=True)
                 result = source.with_suffix(".pdf")
                 if result.exists():
                     return result.read_bytes()
+                logger.warning("LibreOffice did not create a PDF; using fallback PDF renderer.")
             except (OSError, subprocess.SubprocessError):
-                pass
+                logger.warning("LibreOffice conversion failed; using fallback PDF renderer.", exc_info=True)
+    logger.warning(FALLBACK_LAYOUT_WARNING)
+    if warning_callback:
+        warning_callback(FALLBACK_LAYOUT_WARNING)
     doc = Document(BytesIO(data))
     section = doc.sections[0]
     width, height = section.page_width.pt, section.page_height.pt

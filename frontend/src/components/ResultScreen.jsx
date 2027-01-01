@@ -28,6 +28,12 @@ export default function ResultScreen({ originalSize, originalFile, result, stats
         )}
       </div>
 
+      {result.warning && (
+        <p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
+          {result.warning}
+        </p>
+      )}
+
       <ComparePreview original={originalFile?.size === originalSize ? originalFile : null} output={result.localFile} outputUrl={result.download_url} outputSize={result.size_bytes} />
       <div className="grid grid-cols-2 gap-3 rounded-xl bg-neutral-50 p-3.5 text-sm dark:bg-[var(--raised)]">
         <div>
@@ -46,9 +52,10 @@ export default function ResultScreen({ originalSize, originalFile, result, stats
         <div className="flex items-start gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/10 p-3 text-xs text-emerald-400">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            Redacted: {stats.emails || 0} email(s), {stats.phones || 0} phone(s),{' '}
+            Automated findings redacted: {stats.emails || 0} email(s), {stats.phones || 0} phone(s),{' '}
             {stats.cards_or_ids || 0} ID/card(s), {stats.custom || 0} custom term(s). Metadata
-            fields scrubbed: {stats.metadata_stripped || 0}.
+            fields scrubbed: {stats.metadata_stripped || 0}. Review the PDF before sharing;
+            automated detection may miss content.
           </div>
         </div>
       )}

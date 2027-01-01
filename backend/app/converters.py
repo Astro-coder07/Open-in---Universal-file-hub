@@ -6,15 +6,19 @@ from docx import Document
 import markdown as md_lib
 from bs4 import BeautifulSoup
 import html2text
-from PIL import Image
+from PIL import Image, ImageOps, ImageSequence
 
 from .graph import find_conversion_path
 from . import document_fidelity as fidelity
+from .image_utils import composite_on_white, has_transparency, open_oriented_image
+from .pdf_validation import open_pdf_checked
+from .text_utils import decode_text
 
 
 def _pdf_to_txt(data: bytes) -> bytes:
-    with fitz.open(stream=data, filetype="pdf") as doc:
-        text = "\n\n".join(page.get_text("text") for page in doc)
+    with open_pdf_checked(data) as doc:
+        pages = [fidelity.pdf_page_text(page) for page in doc]
+    text = "\n\n".join(pages)
     return text.encode("utf-8")
 
 
@@ -27,7 +31,7 @@ def _pdf_to_docx(data: bytes) -> bytes:
 
 
 def _pdf_to_png(data: bytes) -> bytes:
-    with fitz.open(stream=data, filetype="pdf") as pdf:
+    with open_pdf_checked(data) as pdf:
         if len(pdf) == 0:
             raise ValueError("PDF has no pages")
         pix = pdf[0].get_pixmap(dpi=150)
@@ -37,7 +41,7 @@ def _pdf_to_png(data: bytes) -> bytes:
 def _pdf_to_zip(data: bytes) -> bytes:
     """Export every page of a PDF as PNG images inside a ZIP archive."""
     buf = BytesIO()
-    with fitz.open(stream=data, filetype="pdf") as pdf:
+    with open_pdf_checked(data) as pdf:
         if len(pdf) == 0:
             raise ValueError("PDF has no pages")
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -59,18 +63,18 @@ def _docx_to_html(data: bytes) -> bytes:
     return fidelity.docx_to_html(data)
 
 
-def _docx_to_pdf(data: bytes) -> bytes:
-    return fidelity.docx_to_pdf(data, _PDF_CSS)
+def _docx_to_pdf(data: bytes, warning_callback=None) -> bytes:
+    return fidelity.docx_to_pdf(data, _PDF_CSS, warning_callback=warning_callback)
 
 
 def _md_to_html(data: bytes) -> bytes:
-    html_body = md_lib.markdown(data.decode("utf-8"), extensions=["tables", "fenced_code"])
+    html_body = md_lib.markdown(decode_text(data), extensions=["tables", "fenced_code"])
     full_html = f"<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>{html_body}</body></html>"
     return full_html.encode("utf-8")
 
 
 def _md_to_txt(data: bytes) -> bytes:
-    html = md_lib.markdown(data.decode("utf-8"))
+    html = md_lib.markdown(decode_text(data))
     soup = BeautifulSoup(html, "html.parser")
     return soup.get_text("\n").encode("utf-8")
 
@@ -86,11 +90,11 @@ def _md_to_pdf(data: bytes) -> bytes:
 def _html_to_md(data: bytes) -> bytes:
     h = html2text.HTML2Text()
     h.ignore_links = False
-    return h.handle(data.decode("utf-8")).encode("utf-8")
+    return h.handle(decode_text(data)).encode("utf-8")
 
 
 def _html_to_txt(data: bytes) -> bytes:
-    soup = BeautifulSoup(data.decode("utf-8"), "html.parser")
+    soup = BeautifulSoup(decode_text(data), "html.parser")
     return soup.get_text("\n").encode("utf-8")
 
 
@@ -122,22 +126,22 @@ def _html_str_to_pdf(html_str: str) -> bytes:
 
 
 def _html_to_pdf(data: bytes) -> bytes:
-    return _html_str_to_pdf(data.decode("utf-8", errors="replace"))
+    return _html_str_to_pdf(decode_text(data))
 
 
 def _txt_to_md(data: bytes) -> bytes:
-    return data
+    return decode_text(data).encode("utf-8")
 
 
 def _txt_to_html(data: bytes) -> bytes:
-    text = data.decode("utf-8")
+    text = decode_text(data)
     escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return f"<!DOCTYPE html><html><head><meta charset='utf-8'></head><body><pre>{escaped}</pre></body></html>".encode("utf-8")
 
 
 def _txt_to_docx(data: bytes) -> bytes:
     doc = Document()
-    for para in data.decode("utf-8").split("\n\n"):
+    for para in decode_text(data).split("\n\n"):
         doc.add_paragraph(para)
     buf = BytesIO()
     doc.save(buf)
@@ -145,7 +149,7 @@ def _txt_to_docx(data: bytes) -> bytes:
 
 
 def _txt_to_pdf(data: bytes) -> bytes:
-    text = data.decode("utf-8", errors="replace")
+    text = decode_text(data)
     paras = []
     for para in text.split("\n\n"):
         safe = _html.escape(para).replace("\n", "<br>")
@@ -154,19 +158,43 @@ def _txt_to_pdf(data: bytes) -> bytes:
 
 
 def _image_to_image(data: bytes, target_fmt: str) -> bytes:
-    img = Image.open(BytesIO(data))
-    if target_fmt in ("jpg", "jpeg") and img.mode in ("RGBA", "P"):
-        img = img.convert("RGB")
+    if target_fmt == "webp":
+        with Image.open(BytesIO(data)) as source:
+            if getattr(source, "is_animated", False) and source.n_frames > 1:
+                frames = []
+                durations = []
+                for frame in ImageSequence.Iterator(source):
+                    durations.append(frame.info.get("duration", source.info.get("duration", 100)))
+                    frame = ImageOps.exif_transpose(frame.copy())
+                    frame = frame.convert("RGBA" if has_transparency(frame) else "RGB")
+                    frames.append(frame.copy())
+                buf = BytesIO()
+                frames[0].save(
+                    buf,
+                    format="WEBP",
+                    save_all=True,
+                    append_images=frames[1:],
+                    duration=durations,
+                    loop=source.info.get("loop", 0),
+                    quality=80,
+                    method=6,
+                )
+                return buf.getvalue()
+
+    img = open_oriented_image(data)
     buf = BytesIO()
     pil_fmt = "JPEG" if target_fmt in ("jpg", "jpeg") else target_fmt.upper()
+    if pil_fmt == "JPEG":
+        img = composite_on_white(img) if has_transparency(img) else img.convert("RGB")
+    elif pil_fmt == "WEBP":
+        img = img.convert("RGBA" if has_transparency(img) else "RGB")
     img.save(buf, format=pil_fmt)
     return buf.getvalue()
 
 
 def _image_to_pdf(data: bytes) -> bytes:
-    img = Image.open(BytesIO(data))
-    if img.mode in ("RGBA", "P"):
-        img = img.convert("RGB")
+    img = open_oriented_image(data)
+    img = composite_on_white(img) if has_transparency(img) else img.convert("RGB")
     buf = BytesIO()
     img.save(buf, format="PDF")
     return buf.getvalue()
@@ -211,7 +239,7 @@ _DIRECT_CONVERTERS = {
 }
 
 
-def convert_file(data: bytes, src_type: str, dst_type: str) -> bytes:
+def convert_file(data: bytes, src_type: str, dst_type: str, *, warning_callback=None) -> bytes:
     """Convert file bytes from src_type to dst_type, chaining up to 2 steps if needed."""
     path = find_conversion_path(src_type, dst_type, max_steps=2)
     if not path:
@@ -223,5 +251,8 @@ def convert_file(data: bytes, src_type: str, dst_type: str) -> bytes:
         fn = _DIRECT_CONVERTERS.get(step)
         if not fn:
             raise ValueError(f"Missing converter for step {step[0]} -> {step[1]}")
-        current_data = fn(current_data)
+        if step == ("docx", "pdf") and warning_callback:
+            current_data = fn(current_data, warning_callback=warning_callback)
+        else:
+            current_data = fn(current_data)
     return current_data

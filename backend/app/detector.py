@@ -1,6 +1,8 @@
 import zipfile
 from io import BytesIO
 
+from .text_utils import decode_text
+
 
 def detect_file_type(data: bytes, filename: str = "") -> str:
     """Detect the real file type from magic bytes, not just the file extension."""
@@ -38,11 +40,10 @@ def detect_file_type(data: bytes, filename: str = "") -> str:
             pass
         return "zip"
 
-    # Text-based formats: check UTF-8 decodability
-    sample = data[:4096]
+    # Text-based formats: decode supported encodings and reject binary content.
     try:
-        text = sample.decode("utf-8")
-    except UnicodeDecodeError:
+        text = decode_text(data[:4096], allow_truncated=True)
+    except (UnicodeDecodeError, ValueError):
         return "unknown"
 
     stripped = text.lstrip().lower()

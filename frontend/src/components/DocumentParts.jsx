@@ -26,11 +26,14 @@ export function Output({ result, file }) {
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  return <div className="glass-row flex-wrap">
-    <span className="min-w-0 flex-1 truncate text-sm">{result?.name || file?.name}</span>
-    {result && <a className="glass-action" href={result.download_url} download={result.name}><Download size={16} /> Download</a>}
-    {file && <button type="button" className="glass-action" onClick={download}><Download size={16} /> Download</button>}
-    <ShareButton {...(result ? { url: result.download_url, name: result.name } : { file })} className="glass-action" />
+  return <div className="space-y-2">
+    <div className="glass-row flex-wrap">
+      <span className="min-w-0 flex-1 truncate text-sm">{result?.name || file?.name}</span>
+      {result && <a className="glass-action" href={result.download_url} download={result.name}><Download size={16} /> Download</a>}
+      {file && <button type="button" className="glass-action" onClick={download}><Download size={16} /> Download</button>}
+      <ShareButton {...(result ? { url: result.download_url, name: result.name } : { file })} className="glass-action" />
+    </div>
+    {result?.warning && <p role="status" className="text-sm text-amber-800 dark:text-amber-300">{result.warning}</p>}
   </div>;
 }
 
