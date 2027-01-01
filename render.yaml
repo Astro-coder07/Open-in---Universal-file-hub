@@ -8,4 +8,4 @@ services:
     healthCheckPath: /health
     envVars:
       - key: FORWARDED_ALLOW_IPS
-        value: "*"
+        value: "127.0.0.1"

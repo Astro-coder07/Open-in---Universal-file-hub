@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 import fitz
 from PIL import Image, ImageDraw, ImageFont
 from docx import Document
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import main as main_module
 from app.config import settings
@@ -92,6 +93,58 @@ def test_rate_limit_uses_client_address_not_raw_forwarded_header(monkeypatch):
     assert first.status_code == 204
     assert spoofed.status_code == 429
     assert other_client.status_code == 204
+
+
+def test_rate_limit_uses_client_from_trusted_proxy_chain(monkeypatch):
+    from collections import defaultdict
+
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "rate_limit_per_minute", 1)
+    monkeypatch.setattr(main_module, "_rate_buckets", defaultdict(list))
+
+    async def request_from(forwarded_for):
+        scope = {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/test",
+            "raw_path": b"/test",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", forwarded_for.encode("ascii"))],
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 12345),
+            "root_path": "",
+        }
+
+        async def app(scope, receive, send):
+            async def call_next(_request):
+                return Response(status_code=204)
+
+            response = await main_module.rate_limit_middleware(
+                Request(scope, receive), call_next
+            )
+            await response(scope, receive, send)
+
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        proxy_app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
+        await proxy_app(scope, receive, send)
+        return messages[0]["status"]
+
+    first_client = asyncio.run(request_from("198.51.100.10, 203.0.113.1"))
+    second_client = asyncio.run(request_from("198.51.100.10, 203.0.113.2"))
+    repeated_client = asyncio.run(request_from("198.51.100.11, 203.0.113.1"))
+
+    assert first_client == 204
+    assert second_client == 204
+    assert repeated_client == 429
 
 
 def test_proxy_diagnostics_are_opt_in_and_do_not_log_ip_values(caplog, monkeypatch):
