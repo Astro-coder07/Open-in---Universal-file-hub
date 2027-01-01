@@ -112,7 +112,7 @@ The root `Dockerfile` builds the frontend and serves it alongside the API.
 
 For subsequent pushes, enable **Settings → Auto-Deploy → On Commit** on the linked service and confirm its branch matches your GitHub branch.
 
-The Docker image includes Tesseract, FFmpeg and the bundled U2NETP model. OCR, background removal and media processing use server resources. Free services can sleep and have limited memory.
+The Docker image includes LibreOffice Writer and compatibility fonts for DOCX-to-PDF conversion, plus Tesseract, FFmpeg and the bundled U2NETP model. OCR, document conversion, background removal and media processing use server resources. Free services can sleep and have limited memory.
 
 ## Run Locally on Windows
 
