@@ -16,7 +16,7 @@ from .ai_provider import AIProviderError, build_prompt, generate
 from .config import settings
 from .detector import detect_file_type
 from .graph import find_conversion_path, get_options_for_type
-from .jobs import JobRecord, job_manager
+from .jobs import JobRecord, job_manager, safe_basename
 from .pdf_tools import (
     add_page_numbers,
     compare_documents,
@@ -33,6 +33,18 @@ from .pdf_tools import (
 # Simple in-memory per-IP rate limiter
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
 _background_slots = asyncio.Semaphore(1)
+
+
+async def _read_limited_upload(
+    file: UploadFile,
+    *,
+    error_detail: str = "File exceeds maximum allowed size.",
+) -> bytes:
+    limit = settings.max_file_size_bytes
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status_code=413, detail=error_detail)
+    return data
 
 
 async def _cleanup_loop() -> None:
@@ -112,13 +124,11 @@ async def health():
 
 @app.post("/analyze")
 async def analyze_file(file: UploadFile = File(...)):
-    data = await file.read()
-    if len(data) > settings.max_file_size_bytes:
-        raise HTTPException(status_code=413, detail="File exceeds maximum allowed size.")
+    data = await _read_limited_upload(file)
     if len(data) == 0:
         raise HTTPException(status_code=400, detail="Empty file.")
 
-    filename = file.filename or "uploaded_file"
+    filename = safe_basename(file.filename, "uploaded_file")
     file_type = detect_file_type(data, filename)
     if file_type == "unknown":
         raise HTTPException(status_code=415, detail="Unsupported or unrecognized file type.")
@@ -238,7 +248,9 @@ async def export_document(req: ExportRequest):
     raw_bytes = req.content.encode("utf-8")
     out_bytes = raw_bytes if fmt == "md" else convert_file(raw_bytes, "md", fmt)
 
-    base = req.name.rsplit(".", 1)[0] if "." in req.name else (req.name or "document")
+    filename = safe_basename(req.name, "document")
+    base = filename.rsplit(".", 1)[0] if "." in filename else filename
+    base = safe_basename(base, "document")
     out_name = f"{base}.{fmt}"
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     out_path = os.path.join(settings.storage_dir, f"{job_id}_{out_name}")
@@ -270,11 +282,13 @@ async def merge_pdfs(files: list[UploadFile] = File(...)):
 
     merged = fitz.open()
     for f in files:
-        data = await f.read()
-        if len(data) > settings.max_file_size_bytes:
-            raise HTTPException(status_code=413, detail=f"{f.filename} exceeds 100 MB limit.")
-        if detect_file_type(data, f.filename or "") != "pdf":
-            raise HTTPException(status_code=415, detail=f"{f.filename} is not a valid PDF.")
+        filename = safe_basename(f.filename, "uploaded file")
+        data = await _read_limited_upload(
+            f,
+            error_detail=f"{filename} exceeds 100 MB limit.",
+        )
+        if detect_file_type(data, filename) != "pdf":
+            raise HTTPException(status_code=415, detail=f"{filename} is not a valid PDF.")
         with fitz.open(stream=data, filetype="pdf") as src:
             merged.insert_pdf(src)
 
@@ -310,6 +324,7 @@ async def merge_pdfs(files: list[UploadFile] = File(...)):
 def _store_ready_result(out_bytes: bytes, out_name: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     import uuid
 
+    out_name = safe_basename(out_name, "result")
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     out_path = os.path.join(settings.storage_dir, f"{job_id}_{out_name}")
     with open(out_path, "wb") as f:
@@ -337,12 +352,12 @@ def _store_ready_result(out_bytes: bytes, out_name: str, extra: dict[str, Any] |
 
 
 async def _read_pdf_upload(file: UploadFile) -> tuple[bytes, str]:
-    data = await file.read()
-    if len(data) > settings.max_file_size_bytes:
-        raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
-    if detect_file_type(data, file.filename or "") != "pdf":
+    data = await _read_limited_upload(file, error_detail="File exceeds 100 MB limit.")
+    filename = safe_basename(file.filename, "document.pdf")
+    if detect_file_type(data, filename) != "pdf":
         raise HTTPException(status_code=415, detail="Please upload a valid PDF file.")
-    base = (file.filename or "document").rsplit(".", 1)[0]
+    base = filename.rsplit(".", 1)[0] if "." in filename else filename
+    base = safe_basename(base, "document")
     return data, base
 
 
@@ -417,12 +432,14 @@ async def api_redact_pii(
 async def api_images_to_pdf(files: list[UploadFile] = File(...)):
     raw_list: list[bytes] = []
     for f in files:
-        data = await f.read()
-        if len(data) > settings.max_file_size_bytes:
-            raise HTTPException(status_code=413, detail=f"{f.filename} exceeds 100 MB limit.")
-        ftype = detect_file_type(data, f.filename or "")
+        filename = safe_basename(f.filename, "uploaded file")
+        data = await _read_limited_upload(
+            f,
+            error_detail=f"{filename} exceeds 100 MB limit.",
+        )
+        ftype = detect_file_type(data, filename)
         if ftype not in ("png", "jpg", "webp", "gif"):
-            raise HTTPException(status_code=415, detail=f"{f.filename} is not a supported image.")
+            raise HTTPException(status_code=415, detail=f"{filename} is not a supported image.")
         raw_list.append(data)
     out_bytes = images_to_pdf(raw_list)
     return _store_ready_result(out_bytes, "images_bundle.pdf")
@@ -430,10 +447,10 @@ async def api_images_to_pdf(files: list[UploadFile] = File(...)):
 
 @app.post("/pdf/compare")
 async def api_compare_documents(file_a: UploadFile = File(...), file_b: UploadFile = File(...)):
-    data_a = await file_a.read()
-    data_b = await file_b.read()
-    type_a = detect_file_type(data_a, file_a.filename or "")
-    type_b = detect_file_type(data_b, file_b.filename or "")
+    data_a = await _read_limited_upload(file_a)
+    data_b = await _read_limited_upload(file_b)
+    type_a = detect_file_type(data_a, safe_basename(file_a.filename))
+    type_b = detect_file_type(data_b, safe_basename(file_b.filename))
     if type_a == "unknown" or type_b == "unknown":
         raise HTTPException(status_code=415, detail="Unsupported file type for comparison.")
     try:
@@ -469,11 +486,13 @@ async def arrange_pdf_pages(file: UploadFile = File(...), order: str = Form(...)
 async def ocr_file(file: UploadFile = File(...)):
     from .media_workflows import ocr_markdown
 
-    data = await file.read()
-    if len(data) > settings.max_file_size_bytes:
-        raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
+    data = await _read_limited_upload(file, error_detail="File exceeds 100 MB limit.")
     try:
-        text = await asyncio.to_thread(ocr_markdown, data, file.filename or "")
+        text = await asyncio.to_thread(
+            ocr_markdown,
+            data,
+            safe_basename(file.filename, "uploaded_file"),
+        )
         return {"markdown": text}
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -487,9 +506,7 @@ async def remove_image_background(file: UploadFile = File(...)):
     if _background_slots.locked():
         raise HTTPException(status_code=503, detail="Background removal is busy. Try again shortly.")
     async with _background_slots:
-        data = await file.read()
-        if len(data) > settings.max_file_size_bytes:
-            raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
+        data = await _read_limited_upload(file, error_detail="File exceeds 100 MB limit.")
         try:
             output = await asyncio.to_thread(remove_background, data)
             return Response(content=output, media_type="image/png")
@@ -501,9 +518,7 @@ async def remove_image_background(file: UploadFile = File(...)):
 async def trim_media_file(file: UploadFile = File(...), start: float = Form(...), end: float = Form(...)):
     from .media_workflows import trim_media
 
-    data = await file.read()
-    if len(data) > settings.max_file_size_bytes:
-        raise HTTPException(status_code=413, detail="File exceeds 100 MB limit.")
+    data = await _read_limited_upload(file, error_detail="File exceeds 100 MB limit.")
     media_type = file.content_type or ""
     if not media_type.startswith(("audio/", "video/")):
         raise HTTPException(status_code=415, detail="Choose an audio or video file.")

@@ -1,11 +1,17 @@
+import asyncio
 from io import BytesIO
 from unittest.mock import AsyncMock, patch
 import time
+from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from app import main as main_module
+from app.config import settings
+from app.jobs import job_manager
 from app.main import app
 
 
@@ -260,3 +266,76 @@ def test_export_document_to_pdf_and_docx(client: TestClient):
     res_docx = client.post("/export", json={"name": "spec", "content": "# Title\n\nBody text.", "format": "docx"})
     assert res_docx.status_code == 200
     assert res_docx.json()["name"] == "spec.docx"
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["../../outside/report.txt", r"..\..\outside\report.txt"],
+)
+def test_analyze_stores_upload_using_safe_basename(client: TestClient, filename: str):
+    response = client.post(
+        "/analyze",
+        files={"file": (filename, b"Plain text upload.", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "report.txt"
+    stored = job_manager.get_file(response.json()["file_id"])
+    assert stored is not None
+    assert stored.name == "report.txt"
+    assert Path(stored.path).resolve().parent == Path(settings.storage_dir).resolve()
+
+
+def test_store_ready_result_uses_safe_basename():
+    result = main_module._store_ready_result(b"result", "../../outside/result.txt")
+
+    assert result["result"]["name"] == "result.txt"
+    job = job_manager.jobs[result["job_id"]]
+    assert Path(job.result_path).resolve().parent == Path(settings.storage_dir).resolve()
+
+
+def test_export_uses_safe_basename_for_output_name(client: TestClient):
+    response = client.post(
+        "/export",
+        json={"name": "../../outside/export.txt", "content": "safe content", "format": "txt"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["name"] == "export.txt"
+    job_id = response.json()["download_url"].rsplit("/", 1)[-1]
+    job = job_manager.jobs[job_id]
+    assert Path(job.result_path).resolve().parent == Path(settings.storage_dir).resolve()
+
+
+def test_analyze_reads_at_most_one_byte_past_upload_limit(monkeypatch):
+    monkeypatch.setattr(settings, "max_file_size_bytes", 8)
+
+    class OversizedUpload:
+        filename = "oversized.txt"
+
+        def __init__(self):
+            self.read_sizes = []
+
+        async def read(self, size=-1):
+            self.read_sizes.append(size)
+            return b"x" * (10 if size == -1 else size)
+
+    upload = OversizedUpload()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(main_module.analyze_file(upload))
+
+    assert exc.value.status_code == 413
+    assert upload.read_sizes == [9]
+
+
+def test_document_compare_enforces_each_upload_limit(client: TestClient, monkeypatch):
+    monkeypatch.setattr(settings, "max_file_size_bytes", 8)
+    response = client.post(
+        "/pdf/compare",
+        files={
+            "file_a": ("large.txt", b"x" * 9, "text/plain"),
+            "file_b": ("small.txt", b"ok", "text/plain"),
+        },
+    )
+
+    assert response.status_code == 413
