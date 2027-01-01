@@ -6,3 +6,6 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /health
+    envVars:
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"

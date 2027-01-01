@@ -85,6 +85,7 @@ async def rate_limit_middleware(request: Request, call_next):
     ):
         return await call_next(request)
 
+    # Uvicorn resolves forwarded addresses only from configured trusted proxies.
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
     window = [t for t in _rate_buckets[client_ip] if now - t < 60]

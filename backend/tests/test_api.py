@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import time
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
 from fastapi.testclient import TestClient
 import fitz
 from PIL import Image, ImageDraw, ImageFont
@@ -55,6 +55,42 @@ def test_health(client: TestClient):
     res = client.get("/health")
     assert res.status_code == 200
     assert res.json() == {"status": "ok"}
+
+
+def test_rate_limit_uses_client_address_not_raw_forwarded_header(monkeypatch):
+    from collections import defaultdict
+
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "rate_limit_per_minute", 1)
+    monkeypatch.setattr(main_module, "_rate_buckets", defaultdict(list))
+
+    async def request_from(client_ip, forwarded_for):
+        scope = {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/test",
+            "raw_path": b"/test",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", forwarded_for.encode("ascii"))],
+            "server": ("testserver", 80),
+            "client": (client_ip, 12345),
+            "root_path": "",
+        }
+
+        async def call_next(_request):
+            return Response(status_code=204)
+
+        return await main_module.rate_limit_middleware(Request(scope), call_next)
+
+    first = asyncio.run(request_from("198.51.100.10", "203.0.113.1"))
+    spoofed = asyncio.run(request_from("198.51.100.10", "203.0.113.2"))
+    other_client = asyncio.run(request_from("198.51.100.11", "203.0.113.1"))
+
+    assert first.status_code == 204
+    assert spoofed.status_code == 429
+    assert other_client.status_code == 204
 
 
 def test_analyze_detects_magic_bytes_over_extension(client: TestClient):
