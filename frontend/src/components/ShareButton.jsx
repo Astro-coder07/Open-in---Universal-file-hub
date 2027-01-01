@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Copy, Download, QrCode, Share2, X } from 'lucide-react';
 import QRCode from 'qrcode';
-import { analyzeFile } from '../api';
+import { analyzeFile, friendlyErrorMessage } from '../api';
 
-export default function ShareButton({ file, url, name, className = '' }) {
+export default function ShareButton({ file, url, name, className = '', onExpired }) {
   const [ready, setReady] = useState(file || null);
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -22,7 +22,15 @@ export default function ShareButton({ file, url, name, className = '' }) {
     if (!file && link) {
       fetch(link, { signal: controller.signal })
         .then((response) => {
-          if (!response.ok) throw new Error('The file is no longer available. Create it again and retry.');
+          if (response.status === 404) onExpired?.();
+          if (!response.ok) {
+            throw new Error(
+              friendlyErrorMessage(
+                response.status === 404 ? 'File is no longer available.' : '',
+                'Could not prepare the file.',
+              ),
+            );
+          }
           return response.blob();
         })
         .then((blob) => setReady(new File([blob], name || 'open-in-file', { type: blob.type || 'application/octet-stream' })))
@@ -31,7 +39,7 @@ export default function ShareButton({ file, url, name, className = '' }) {
         });
     }
     return () => controller.abort();
-  }, [file, link, name]);
+  }, [file, link, name, onExpired]);
 
   useEffect(() => {
     let current = true;

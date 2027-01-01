@@ -93,6 +93,24 @@ def test_rate_limit_uses_client_address_not_raw_forwarded_header(monkeypatch):
     assert other_client.status_code == 204
 
 
+def test_missing_files_and_jobs_offer_reupload_message(client: TestClient):
+    responses = [
+        client.post("/convert", json={"file_id": "missing", "to": "pdf"}),
+        client.post("/compress", json={"file_id": "missing"}),
+        client.get("/jobs/missing"),
+        client.get("/download/missing"),
+        client.get("/files/missing/download"),
+        client.get("/files/missing/pdf-page/1"),
+        client.get("/files/missing/text"),
+    ]
+
+    assert all(response.status_code == 404 for response in responses)
+    assert all(
+        response.json()["detail"] == "File expired, please upload again."
+        for response in responses
+    )
+
+
 def test_analyze_detects_magic_bytes_over_extension(client: TestClient):
     png_bytes = _make_png_bytes()
     # Upload PNG bytes with a misleading .txt extension

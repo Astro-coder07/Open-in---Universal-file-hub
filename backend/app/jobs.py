@@ -11,6 +11,9 @@ from .compressor import compress_file
 from .pdf_validation import open_pdf_checked
 
 
+EXPIRED_FILE_MESSAGE = "File expired, please upload again."
+
+
 async def _convert_with_timeout(
     data: bytes,
     src_type: str,
@@ -128,7 +131,7 @@ class JobManager:
         src = self.files.get(file_id)
         if not src:
             job.status = "failed"
-            job.error = "Source file not found or expired"
+            job.error = EXPIRED_FILE_MESSAGE
             return
         try:
             job.status = "running"
@@ -169,7 +172,7 @@ class JobManager:
         src = self.files.get(file_id)
         if not src:
             job.status = "failed"
-            job.error = "Source file not found or expired"
+            job.error = EXPIRED_FILE_MESSAGE
             return
         try:
             job.status = "running"

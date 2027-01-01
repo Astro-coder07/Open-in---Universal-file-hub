@@ -8,7 +8,7 @@ from docx import Document
 
 from app import document_fidelity as fidelity
 from app.config import settings
-from app.jobs import JobManager, JobRecord
+from app.jobs import EXPIRED_FILE_MESSAGE, JobManager, JobRecord
 from app.pdf_tools import protect_pdf
 from app.pdf_validation import DAMAGED_PDF_MESSAGE, PASSWORD_PROTECTED_PDF_MESSAGE
 
@@ -80,3 +80,18 @@ def test_docx_pdf_job_timeout_starts_after_libreoffice_lock(monkeypatch):
             fidelity._LIBREOFFICE_LOCK.release()
 
     assert job.status == "done"
+
+
+@pytest.mark.parametrize("runner_name", ["_run_convert", "_run_compress"])
+def test_job_runners_report_expired_sources(runner_name):
+    manager = JobManager()
+    job = JobRecord(job_id="job_expired_source")
+    manager.jobs[job.job_id] = job
+
+    if runner_name == "_run_convert":
+        asyncio.run(manager._run_convert(job.job_id, "missing-file", "pdf"))
+    else:
+        asyncio.run(manager._run_compress(job.job_id, "missing-file", "medium", None))
+
+    assert job.status == "failed"
+    assert job.error == EXPIRED_FILE_MESSAGE
