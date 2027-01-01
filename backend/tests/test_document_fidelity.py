@@ -381,6 +381,49 @@ def test_pdf_conversions_preserve_arabic_and_urdu_reading_order():
     assert "۱۲۳۴٫۵۶" in markdown and "۱۲۳۴٫۵۶" in converted_text
 
 
+@pytest.mark.parametrize(
+    ("source_type", "source"),
+    [
+        ("txt", "नमस्ते 世界 ₹500"),
+        ("md", "# नमस्ते\n\n世界 ₹500"),
+        ("html", "<html><body><p>नमस्ते 世界 ₹500</p></body></html>"),
+    ],
+)
+@pytest.mark.skipif(
+    not _libreoffice_executable(),
+    reason="LibreOffice PDF producer is installed in the production Docker image",
+)
+def test_generated_text_pdfs_are_compact_and_keep_unicode(source_type, source):
+    pdf_bytes = convert_file(source.encode("utf-8"), source_type, "pdf")
+
+    assert len(pdf_bytes) < 1024 * 1024
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+    assert "नमस्ते" in text
+    assert "世界" in text
+    assert "₹500" in text
+
+
+@pytest.mark.skipif(
+    not _libreoffice_executable(),
+    reason="LibreOffice PDF producer is installed in the production Docker image",
+)
+def test_generated_docx_pdf_is_compact_and_keeps_unicode():
+    source = Document()
+    source.add_paragraph("नमस्ते 世界 ₹500")
+    source_bytes = BytesIO()
+    source.save(source_bytes)
+
+    pdf_bytes = fidelity.docx_to_pdf(source_bytes.getvalue(), "")
+
+    assert len(pdf_bytes) < 1024 * 1024
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+    assert "नमस्ते" in text
+    assert "世界" in text
+    assert "₹500" in text
+
+
 def test_private_use_bullet_and_unicode_script_runs_are_preserved():
     line = {"spans": [{"text": "\uf0b7 Private bullet item"}]}
     assert fidelity._pdf_line_text(line) == "• Private bullet item"

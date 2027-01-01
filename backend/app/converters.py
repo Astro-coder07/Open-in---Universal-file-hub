@@ -119,19 +119,8 @@ td, th { border: 1px solid #cccccc; padding: 5px 8px; text-align: left; }
 
 
 def _html_str_to_pdf(html_str: str) -> bytes:
-    buf = BytesIO()
-    writer = fitz.DocumentWriter(buf)
-    story = fitz.Story(html=html_str, user_css=_PDF_CSS)
-    mediabox = fitz.paper_rect("a4")
-    where = mediabox + (50, 50, -50, -50)
-    more = True
-    while more:
-        dev = writer.begin_page(mediabox)
-        more, _ = story.place(where)
-        story.draw(dev)
-        writer.end_page()
-    writer.close()
-    return buf.getvalue()
+    docx = fidelity.html_to_docx(html_str.encode("utf-8"))
+    return fidelity.docx_to_pdf(docx, _PDF_CSS)
 
 
 def _html_to_pdf(data: bytes) -> bytes:

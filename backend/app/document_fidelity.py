@@ -38,6 +38,13 @@ FALLBACK_LAYOUT_WARNING = (
 _LIBREOFFICE_LOCK = threading.Lock()
 
 
+def optimize_generated_pdf(data: bytes) -> bytes:
+    with fitz.open(stream=data, filetype="pdf") as doc:
+        doc.subset_fonts()
+        optimized = doc.tobytes(garbage=4, deflate=True, clean=True)
+    return optimized if len(optimized) < len(data) else data
+
+
 def _body_size(pdf):
     sizes = Counter()
     for page in pdf:
@@ -1070,7 +1077,7 @@ def docx_to_pdf(data, css, warning_callback=None, processing_started_callback=No
                                    capture_output=True, timeout=LIBREOFFICE_TIMEOUT_SECONDS, check=True)
                 result = source.with_suffix(".pdf")
                 if result.exists():
-                    return result.read_bytes()
+                    return optimize_generated_pdf(result.read_bytes())
                 logger.warning("LibreOffice did not create a PDF; using fallback PDF renderer.")
             except (OSError, subprocess.SubprocessError):
                 logger.warning("LibreOffice conversion failed; using fallback PDF renderer.", exc_info=True)
@@ -1105,4 +1112,4 @@ def docx_to_pdf(data, css, warning_callback=None, processing_started_callback=No
         story.draw(device)
         writer.end_page()
     writer.close()
-    return out.getvalue()
+    return optimize_generated_pdf(out.getvalue())
