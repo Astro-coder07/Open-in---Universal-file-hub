@@ -11,6 +11,51 @@ from .compressor import compress_file
 from .pdf_validation import open_pdf_checked
 
 
+async def _convert_with_timeout(
+    data: bytes,
+    src_type: str,
+    dst_type: str,
+    warning_callback,
+    timeout: float,
+) -> bytes:
+    if (src_type, dst_type) != ("docx", "pdf"):
+        return await asyncio.wait_for(
+            asyncio.to_thread(
+                convert_file,
+                data,
+                src_type,
+                dst_type,
+                warning_callback=warning_callback,
+            ),
+            timeout=timeout,
+        )
+
+    loop = asyncio.get_running_loop()
+    processing_started = asyncio.Event()
+    conversion_task = asyncio.create_task(
+        asyncio.to_thread(
+            convert_file,
+            data,
+            src_type,
+            dst_type,
+            warning_callback=warning_callback,
+            processing_started_callback=lambda: loop.call_soon_threadsafe(processing_started.set),
+        )
+    )
+    started_task = asyncio.create_task(processing_started.wait())
+    try:
+        done, _ = await asyncio.wait(
+            (conversion_task, started_task),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if conversion_task in done:
+            return await conversion_task
+        return await asyncio.wait_for(conversion_task, timeout=timeout)
+    finally:
+        started_task.cancel()
+        await asyncio.gather(started_task, return_exceptions=True)
+
+
 def safe_basename(name: str | None, default: str = "file") -> str:
     basename = (name or default).replace("\\", "/").rsplit("/", 1)[-1]
     basename = "".join(char for char in basename if char.isprintable()).strip()
@@ -94,15 +139,12 @@ class JobManager:
                 with open_pdf_checked(data):
                     pass
             warnings = []
-            out_bytes = await asyncio.wait_for(
-                asyncio.to_thread(
-                    convert_file,
-                    data,
-                    src.file_type,
-                    target_type,
-                    warning_callback=warnings.append,
-                ),
-                timeout=settings.job_timeout_seconds,
+            out_bytes = await _convert_with_timeout(
+                data,
+                src.file_type,
+                target_type,
+                warnings.append,
+                settings.job_timeout_seconds,
             )
             job.warning = warnings[0] if warnings else None
             base = src.name.rsplit(".", 1)[0] if "." in src.name else src.name

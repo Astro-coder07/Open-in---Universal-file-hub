@@ -103,7 +103,16 @@ def test_docx_pdf_fallback_warning_is_returned_to_user(client: TestClient):
 
     warning = "Fallback PDF layout may differ."
 
-    def fake_convert(_data, _src_type, _dst_type, *, warning_callback=None):
+    def fake_convert(
+        _data,
+        _src_type,
+        _dst_type,
+        *,
+        warning_callback=None,
+        processing_started_callback=None,
+    ):
+        if processing_started_callback:
+            processing_started_callback()
         warning_callback(warning)
         return _make_sample_pdf_bytes(["Converted document"])
 

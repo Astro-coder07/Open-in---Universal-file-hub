@@ -1050,7 +1050,7 @@ def docx_to_text(data):
     return "\n".join(parts).encode("utf-8")
 
 
-def docx_to_pdf(data, css, warning_callback=None):
+def docx_to_pdf(data, css, warning_callback=None, processing_started_callback=None):
     office = shutil.which("soffice") or shutil.which("libreoffice")
     if not office and os.name == "nt":
         candidate = Path("C:/Program Files/LibreOffice/program/soffice.exe")
@@ -1063,6 +1063,8 @@ def docx_to_pdf(data, css, warning_callback=None):
             profile = (Path(folder) / "profile").as_uri()
             try:
                 with _LIBREOFFICE_LOCK:
+                    if processing_started_callback:
+                        processing_started_callback()
                     subprocess.run([office, "-env:UserInstallation=" + profile, "--headless",
                                     "--convert-to", "pdf", "--outdir", folder, str(source)],
                                    capture_output=True, timeout=LIBREOFFICE_TIMEOUT_SECONDS, check=True)
@@ -1072,6 +1074,8 @@ def docx_to_pdf(data, css, warning_callback=None):
                 logger.warning("LibreOffice did not create a PDF; using fallback PDF renderer.")
             except (OSError, subprocess.SubprocessError):
                 logger.warning("LibreOffice conversion failed; using fallback PDF renderer.", exc_info=True)
+    if not office and processing_started_callback:
+        processing_started_callback()
     logger.warning(FALLBACK_LAYOUT_WARNING)
     if warning_callback:
         warning_callback(FALLBACK_LAYOUT_WARNING)
