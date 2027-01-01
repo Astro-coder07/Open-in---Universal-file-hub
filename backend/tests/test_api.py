@@ -2,6 +2,7 @@ import asyncio
 from io import BytesIO
 from pathlib import Path
 import shutil
+import threading
 from unittest.mock import AsyncMock, patch
 import time
 
@@ -431,6 +432,78 @@ def test_pdf_privacy_redactor_requires_consent_if_image_ocr_fails(
     assert continued.json()["stats"]["images_unchecked"] == 1
     assert "Image text may have been missed" in continued.json()["result"]["warning"]
     assert "Check every page" in continued.json()["result"]["warning"]
+
+
+def test_redaction_endpoint_offloads_processing_from_event_loop(monkeypatch):
+    worker_threads = []
+    stats = {
+        "emails": 0,
+        "phones": 0,
+        "cards_or_ids": 0,
+        "custom": 0,
+        "metadata_stripped": 0,
+        "images_unchecked": 0,
+        "image_pages": 0,
+    }
+
+    async def fake_read_pdf_upload(_file):
+        return b"pdf", "sample"
+
+    def fake_redact(*_args, **_kwargs):
+        worker_threads.append(threading.get_ident())
+        return b"redacted pdf", stats
+
+    monkeypatch.setattr(main_module, "_read_pdf_upload", fake_read_pdf_upload)
+    monkeypatch.setattr(main_module, "redact_pii_pdf", fake_redact)
+    monkeypatch.setattr(
+        main_module,
+        "_store_ready_result",
+        lambda _data, _name, extra: {"result": {}, "stats": extra},
+    )
+
+    async def run_endpoint():
+        event_loop_thread = threading.get_ident()
+        await main_module.api_redact_pii(
+            file=None,
+            strip_metadata=True,
+            custom_terms="",
+            allow_unchecked_images=False,
+        )
+        return event_loop_thread
+
+    event_loop_thread = asyncio.run(run_endpoint())
+
+    assert len(worker_threads) == 1
+    assert worker_threads[0] != event_loop_thread
+
+
+def test_redaction_api_rejects_pdfs_above_page_limit(client: TestClient):
+    with fitz.open() as pdf:
+        for _ in range(26):
+            pdf.new_page()
+        source = pdf.tobytes()
+
+    response = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("large-report.pdf", source, "application/pdf")},
+    )
+
+    assert response.status_code == 400
+    assert "up to 25 pages" in response.json()["detail"]
+
+
+def test_redaction_api_accepts_pdfs_at_page_limit(client: TestClient):
+    with fitz.open() as pdf:
+        for _ in range(25):
+            pdf.new_page()
+        source = pdf.tobytes()
+
+    response = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("report.pdf", source, "application/pdf")},
+    )
+
+    assert response.status_code == 200
 
 
 def test_pdf_privacy_redactor_ocr_redacts_matches_in_images(client: TestClient, monkeypatch):

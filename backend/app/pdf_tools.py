@@ -11,6 +11,8 @@ from .image_utils import composite_on_white, has_transparency, open_oriented_ima
 from .pdf_validation import open_pdf_checked
 from .text_utils import decode_text
 
+MAX_REDACTION_PDF_PAGES = 25
+
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "emails": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     "phones": re.compile(
@@ -232,6 +234,11 @@ def redact_pii_pdf(
     terms = [t.strip() for t in (custom_terms or []) if t.strip()]
 
     with open_pdf_checked(data) as doc:
+        if len(doc) > MAX_REDACTION_PDF_PAGES:
+            raise ValueError(
+                f"Privacy redaction supports PDFs with up to {MAX_REDACTION_PDF_PAGES} pages. "
+                "Split the PDF and try again."
+            )
         for page in doc:
             page_text = page.get_text("text")
             ocr_textpage = None

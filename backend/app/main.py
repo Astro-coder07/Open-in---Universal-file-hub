@@ -464,7 +464,8 @@ async def api_redact_pii(
     data, base = await _read_pdf_upload(file)
     terms = [t.strip() for t in custom_terms.split(",") if t.strip()]
     try:
-        out_bytes, stats = redact_pii_pdf(
+        out_bytes, stats = await asyncio.to_thread(
+            redact_pii_pdf,
             data,
             strip_metadata=strip_metadata,
             custom_terms=terms,
