@@ -117,7 +117,7 @@ def test_proxy_diagnostics_are_opt_in_and_do_not_log_ip_values(caplog, monkeypat
     async def call_next(_request):
         return Response(status_code=204)
 
-    with caplog.at_level(logging.INFO, logger="app.main"):
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
         asyncio.run(main_module.rate_limit_middleware(Request(scope), call_next))
 
     assert "client_loopback=True" in caplog.text
@@ -129,7 +129,7 @@ def test_proxy_diagnostics_are_opt_in_and_do_not_log_ip_values(caplog, monkeypat
 
     caplog.clear()
     monkeypatch.delenv("PROXY_DIAGNOSTICS")
-    with caplog.at_level(logging.INFO, logger="app.main"):
+    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
         asyncio.run(main_module.rate_limit_middleware(Request(scope), call_next))
     assert "Proxy diagnostic:" not in caplog.text
 

@@ -37,7 +37,7 @@ from .text_utils import decode_text
 # Simple in-memory per-IP rate limiter
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
 _background_slots = asyncio.Semaphore(1)
-_logger = logging.getLogger(__name__)
+_logger = logging.getLogger("uvicorn.error")
 _PROXY_TEST_IPS = frozenset(("198.51.100.10", "203.0.113.20"))
 
 
