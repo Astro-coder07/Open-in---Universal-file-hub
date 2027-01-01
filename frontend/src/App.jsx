@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { analyzeFile, getFileText, mergePdfs, pollJob, startCompress, startConvert } from './api';
+import {
+  analyzeFile,
+  EXPIRED_FILE_MESSAGE,
+  getFileText,
+  mergePdfs,
+  pollJob,
+  startCompress,
+  startConvert,
+} from './api';
 import ActionMenu from './components/ActionMenu';
 import CompressScreen from './components/CompressScreen';
 import ResultScreen from './components/ResultScreen';
@@ -44,6 +52,7 @@ export default function App() {
   const [history, setHistory] = useState([]);
   const [editorText, setEditorText] = useState('');
   const [quickTarget, setQuickTarget] = useState(''); // '' = show options | 'docx' | 'md' | etc.
+  const handleExpiredFile = useCallback(() => setError(EXPIRED_FILE_MESSAGE), []);
 
   const [aiProvider, setAiProvider] = useState(() => localStorage.getItem('openin_ai_provider') || 'gemini');
   const [aiKeys, setAiKeys] = useState(() => {
@@ -357,7 +366,12 @@ export default function App() {
             transition={{ duration: reducedMotion ? 0 : .18, ease: 'easeOut' }}>
             {error && (
               <div className="mb-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400">
-                {error}
+                <span>{error}</span>
+                {error === EXPIRED_FILE_MESSAGE && (
+                  <button type="button" className="ml-3 underline" onClick={() => picker.current?.click()}>
+                    Upload again
+                  </button>
+                )}
               </div>
             )}
 
@@ -422,6 +436,8 @@ export default function App() {
                 result={result}
                 stats={resultStats}
                 onReset={handleReset}
+                onExpired={handleExpiredFile}
+                onDownloadError={setError}
               />
             )}
 

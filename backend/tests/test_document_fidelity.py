@@ -254,8 +254,21 @@ def test_pdf_lists_and_repeated_marginals_keep_structure():
     assert "5. Next numbered item" in markdown
     assert "a) First letter item" in markdown
     assert "b) Second letter item" in markdown
-    assert "Repeated running header" not in markdown
-    assert "Repeated footer" not in markdown
+    assert markdown.count("Repeated running header") == 2
+    assert markdown.count("Repeated footer") == 2
+
+
+def test_pdf_markdown_keeps_repeated_table_headings():
+    with fitz.open() as pdf:
+        for index in range(2):
+            page = pdf.new_page(width=600, height=800)
+            page.insert_text((60, 35), "Product Qty", fontsize=9)
+            page.insert_text((60, 80), f"Notebook {index + 1}", fontsize=11)
+        source = pdf.tobytes()
+
+    markdown = fidelity.pdf_to_markdown(source).decode("utf-8")
+
+    assert markdown.count("Product Qty") == 2
 
 
 def test_pdf_text_deduplicates_overlaid_fake_bold_text():
@@ -366,6 +379,49 @@ def test_pdf_conversions_preserve_arabic_and_urdu_reading_order():
     assert markdown.index("فاتورة") < markdown.index("٦٥٫٤٣٢١")
     assert converted_text.index("فاتورة") < converted_text.index("٦٥٫٤٣٢١")
     assert "۱۲۳۴٫۵۶" in markdown and "۱۲۳۴٫۵۶" in converted_text
+
+
+@pytest.mark.parametrize(
+    ("source_type", "source"),
+    [
+        ("txt", "नमस्ते 世界 ₹500"),
+        ("md", "# नमस्ते\n\n世界 ₹500"),
+        ("html", "<html><body><p>नमस्ते 世界 ₹500</p></body></html>"),
+    ],
+)
+@pytest.mark.skipif(
+    not _libreoffice_executable(),
+    reason="LibreOffice PDF producer is installed in the production Docker image",
+)
+def test_generated_text_pdfs_are_compact_and_keep_unicode(source_type, source):
+    pdf_bytes = convert_file(source.encode("utf-8"), source_type, "pdf")
+
+    assert len(pdf_bytes) < 1024 * 1024
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+    assert "नमस्ते" in text
+    assert "世界" in text
+    assert "₹500" in text
+
+
+@pytest.mark.skipif(
+    not _libreoffice_executable(),
+    reason="LibreOffice PDF producer is installed in the production Docker image",
+)
+def test_generated_docx_pdf_is_compact_and_keeps_unicode():
+    source = Document()
+    source.add_paragraph("नमस्ते 世界 ₹500")
+    source_bytes = BytesIO()
+    source.save(source_bytes)
+
+    pdf_bytes = fidelity.docx_to_pdf(source_bytes.getvalue(), "")
+
+    assert len(pdf_bytes) < 1024 * 1024
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        text = "\n".join(page.get_text() for page in pdf)
+    assert "नमस्ते" in text
+    assert "世界" in text
+    assert "₹500" in text
 
 
 def test_private_use_bullet_and_unicode_script_runs_are_preserved():
@@ -619,6 +675,28 @@ def test_pdf_to_txt_uses_ocr_text_blocks(monkeypatch):
 
 
 @pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract is installed in the production Docker image")
+@pytest.mark.parametrize("converter", [fidelity.pdf_to_docx, fidelity.pdf_to_markdown])
+def test_pdf_converters_extract_ocr_blocks_once_per_page(monkeypatch, converter):
+    with fitz.open(stream=sample_scanned_pdf(), filetype="pdf") as scanned, fitz.open() as pdf:
+        pdf.insert_pdf(scanned)
+        pdf.insert_pdf(scanned)
+        source = pdf.tobytes()
+
+    calls = {}
+    original_page_blocks = fidelity._page_blocks
+
+    def counted_page_blocks(page):
+        calls[page.number] = calls.get(page.number, 0) + 1
+        return original_page_blocks(page)
+
+    monkeypatch.setattr(fidelity, "_page_blocks", counted_page_blocks)
+
+    converter(source)
+
+    assert calls == {0: 1, 1: 1}
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="Tesseract is installed in the production Docker image")
 def test_scanned_pdf_to_docx_keeps_ocr_text_and_original_image():
     converted = Document(BytesIO(convert_file(sample_scanned_pdf(), "pdf", "docx")))
     text = "\n".join(paragraph.text for paragraph in converted.paragraphs)
@@ -679,7 +757,13 @@ def test_libreoffice_conversion_is_serialized(monkeypatch):
         outputs = list(pool.map(lambda _: fidelity.docx_to_pdf(document, ""), range(2)))
 
     assert max_active == 1
-    assert all(output == rendered_pdf for output in outputs)
+    for output in outputs:
+        with fitz.open(stream=output, filetype="pdf") as actual:
+            assert actual[0].get_text("text").splitlines() == [
+                "Project Overview",
+                "This paragraph uses a smaller font.",
+                "An italic note.",
+            ]
 
 
 def test_docx_pdf_preserves_layout_with_libreoffice():

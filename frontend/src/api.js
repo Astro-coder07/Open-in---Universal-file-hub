@@ -1,3 +1,12 @@
+export const EXPIRED_FILE_MESSAGE = 'File expired, please upload again.';
+
+export function friendlyErrorMessage(detail, fallback) {
+  if (typeof detail === 'string' && /expired|no longer available/i.test(detail)) {
+    return EXPIRED_FILE_MESSAGE;
+  }
+  return detail || fallback;
+}
+
 export function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B';
   const k = 1024;
@@ -16,7 +25,7 @@ export async function analyzeFile(file) {
       ? await res.json().catch(() => ({}))
       : {};
     const detail = err.detail || `API returned HTTP ${res.status}${contentType ? ` (${contentType})` : ''}. Check that the Vercel project root is the open-in folder and that the FastAPI deployment completed.`;
-    throw new Error(detail);
+    throw new Error(friendlyErrorMessage(detail, 'The file could not be uploaded.'));
   }
   return res.json();
 }
@@ -29,7 +38,7 @@ export async function startConvert(fileId, to) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to start conversion');
+    throw new Error(friendlyErrorMessage(err.detail, 'Failed to start conversion'));
   }
   return res.json();
 }
@@ -46,7 +55,7 @@ export async function startCompress(fileId, level, targetKb) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to start compression');
+    throw new Error(friendlyErrorMessage(err.detail, 'Failed to start compression'));
   }
   return res.json();
 }
@@ -54,10 +63,13 @@ export async function startCompress(fileId, level, targetKb) {
 export async function pollJob(jobId) {
   for (let i = 0; i < 120; i++) {
     const res = await fetch(`/jobs/${jobId}`);
-    if (!res.ok) throw new Error('Failed to check job status');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(friendlyErrorMessage(err.detail, 'Failed to check job status'));
+    }
     const data = await res.json();
     if (data.status === 'done') return data;
-    if (data.status === 'failed') throw new Error(data.error || 'Job failed');
+    if (data.status === 'failed') throw new Error(friendlyErrorMessage(data.error, 'Job failed'));
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error('Job timed out');
@@ -71,7 +83,7 @@ export async function mergePdfs(files) {
   const res = await fetch('/merge', { method: 'POST', body: formData });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to merge PDFs');
+    throw new Error(friendlyErrorMessage(err.detail, 'Failed to merge PDFs'));
   }
   return res.json();
 }
@@ -80,7 +92,7 @@ export async function getFileText(fileId) {
   const res = await fetch(`/files/${fileId}/text`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Could not extract text from this file');
+    throw new Error(friendlyErrorMessage(err.detail, 'Could not extract text from this file'));
   }
   return res.json();
 }
@@ -93,7 +105,7 @@ export async function exportDocument({ name, content, format }) {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Export failed');
+    throw new Error(friendlyErrorMessage(err.detail, 'Export failed'));
   }
   return res.json();
 }
@@ -102,7 +114,7 @@ export async function runPdfTool(endpoint, formData) {
   const res = await fetch(endpoint, { method: 'POST', body: formData });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Operation failed');
+    throw new Error(friendlyErrorMessage(err.detail, 'Operation failed'));
   }
   return res.json();
 }
@@ -114,7 +126,7 @@ export async function compareDocuments(fileA, fileB) {
   const res = await fetch('/pdf/compare', { method: 'POST', body: formData });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Comparison failed');
+    throw new Error(friendlyErrorMessage(err.detail, 'Comparison failed'));
   }
   return res.json();
 }

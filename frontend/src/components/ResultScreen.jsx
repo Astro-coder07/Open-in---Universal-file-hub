@@ -3,11 +3,40 @@ import { formatBytes } from '../api';
 import ShareButton from './ShareButton';
 import ComparePreview from './ComparePreview';
 
-export default function ResultScreen({ originalSize, originalFile, result, stats, onReset }) {
+export default function ResultScreen({
+  originalSize,
+  originalFile,
+  result,
+  stats,
+  onReset,
+  onExpired,
+  onDownloadError,
+}) {
   const savedPct =
     originalSize && result?.size_bytes && originalSize > result.size_bytes
       ? Math.round(((originalSize - result.size_bytes) / originalSize) * 100)
       : null;
+
+  async function downloadResult(event) {
+    if (result.localFile) return;
+    event.preventDefault();
+    try {
+      const response = await fetch(result.download_url);
+      if (response.status === 404) {
+        onExpired?.();
+        return;
+      }
+      if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = result.name;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (error) {
+      onDownloadError?.(error.message || 'Download failed.');
+    }
+  }
 
   return (
     <div className="mx-auto max-w-2xl space-y-6 rounded-xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-[var(--surface)]">
@@ -61,7 +90,7 @@ export default function ResultScreen({ originalSize, originalFile, result, stats
       )}
 
       <div className="flex flex-wrap gap-3">
-        <ShareButton {...(result.localFile ? { file: result.localFile } : { url: result.download_url, name: result.name })} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--brand)] py-2.5 text-sm font-medium" />
+        <ShareButton {...(result.localFile ? { file: result.localFile } : { url: result.download_url, name: result.name })} onExpired={onExpired} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--brand)] py-2.5 text-sm font-medium" />
         <button
           type="button"
           onClick={onReset}
@@ -73,6 +102,7 @@ export default function ResultScreen({ originalSize, originalFile, result, stats
         <a
           href={result.download_url}
           download={result.name}
+          onClick={downloadResult}
           className="result-download-button flex flex-[2] items-center justify-center gap-2 rounded-xl py-2.5 text-sm font-medium text-white transition-colors"
         >
           <Download className="h-4 w-4" />

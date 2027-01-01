@@ -22,4 +22,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend backend
 COPY models models
 COPY --from=web /web/dist frontend/dist
-CMD ["sh", "-c", "uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\""]

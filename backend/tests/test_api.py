@@ -2,15 +2,17 @@ import asyncio
 from io import BytesIO
 from pathlib import Path
 import shutil
+import threading
 from unittest.mock import AsyncMock, patch
 import time
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request, Response
 from fastapi.testclient import TestClient
 import fitz
 from PIL import Image, ImageDraw, ImageFont
 from docx import Document
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import main as main_module
 from app.config import settings
@@ -54,6 +56,112 @@ def test_health(client: TestClient):
     res = client.get("/health")
     assert res.status_code == 200
     assert res.json() == {"status": "ok"}
+
+
+def test_rate_limit_uses_client_address_not_raw_forwarded_header(monkeypatch):
+    from collections import defaultdict
+
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "rate_limit_per_minute", 1)
+    monkeypatch.setattr(main_module, "_rate_buckets", defaultdict(list))
+
+    async def request_from(client_ip, forwarded_for):
+        scope = {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/test",
+            "raw_path": b"/test",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", forwarded_for.encode("ascii"))],
+            "server": ("testserver", 80),
+            "client": (client_ip, 12345),
+            "root_path": "",
+        }
+
+        async def call_next(_request):
+            return Response(status_code=204)
+
+        return await main_module.rate_limit_middleware(Request(scope), call_next)
+
+    first = asyncio.run(request_from("198.51.100.10", "203.0.113.1"))
+    spoofed = asyncio.run(request_from("198.51.100.10", "203.0.113.2"))
+    other_client = asyncio.run(request_from("198.51.100.11", "203.0.113.1"))
+
+    assert first.status_code == 204
+    assert spoofed.status_code == 429
+    assert other_client.status_code == 204
+
+
+def test_rate_limit_uses_client_from_trusted_proxy_chain(monkeypatch):
+    from collections import defaultdict
+
+    monkeypatch.setattr(settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(settings, "rate_limit_per_minute", 1)
+    monkeypatch.setattr(main_module, "_rate_buckets", defaultdict(list))
+
+    async def request_from(forwarded_for):
+        scope = {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/test",
+            "raw_path": b"/test",
+            "query_string": b"",
+            "headers": [(b"x-forwarded-for", forwarded_for.encode("ascii"))],
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 12345),
+            "root_path": "",
+        }
+
+        async def app(scope, receive, send):
+            async def call_next(_request):
+                return Response(status_code=204)
+
+            response = await main_module.rate_limit_middleware(
+                Request(scope, receive), call_next
+            )
+            await response(scope, receive, send)
+
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        proxy_app = ProxyHeadersMiddleware(app, trusted_hosts="127.0.0.1")
+        await proxy_app(scope, receive, send)
+        return messages[0]["status"]
+
+    first_client = asyncio.run(request_from("198.51.100.10, 203.0.113.1"))
+    second_client = asyncio.run(request_from("198.51.100.10, 203.0.113.2"))
+    repeated_client = asyncio.run(request_from("198.51.100.11, 203.0.113.1"))
+
+    assert first_client == 204
+    assert second_client == 204
+    assert repeated_client == 429
+
+
+def test_missing_files_and_jobs_offer_reupload_message(client: TestClient):
+    responses = [
+        client.post("/convert", json={"file_id": "missing", "to": "pdf"}),
+        client.post("/compress", json={"file_id": "missing"}),
+        client.get("/jobs/missing"),
+        client.get("/download/missing"),
+        client.get("/files/missing/download"),
+        client.get("/files/missing/pdf-page/1"),
+        client.get("/files/missing/text"),
+    ]
+
+    assert all(response.status_code == 404 for response in responses)
+    assert all(
+        response.json()["detail"] == "File expired, please upload again."
+        for response in responses
+    )
 
 
 def test_analyze_detects_magic_bytes_over_extension(client: TestClient):
@@ -102,7 +210,16 @@ def test_docx_pdf_fallback_warning_is_returned_to_user(client: TestClient):
 
     warning = "Fallback PDF layout may differ."
 
-    def fake_convert(_data, _src_type, _dst_type, *, warning_callback=None):
+    def fake_convert(
+        _data,
+        _src_type,
+        _dst_type,
+        *,
+        warning_callback=None,
+        processing_started_callback=None,
+    ):
+        if processing_started_callback:
+            processing_started_callback()
         warning_callback(warning)
         return _make_sample_pdf_bytes(["Converted document"])
 
@@ -226,6 +343,31 @@ def test_pdf_split_rotate_watermark_and_numbers(client: TestClient):
         data={"start_from": "1"},
     )
     assert pn.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "pages", "extra_data"),
+    [
+        ("/pdf/split", "abc", {}),
+        ("/pdf/split", "1,,2", {}),
+        ("/pdf/rotate", "abc", {"angle": "90"}),
+        ("/pdf/rotate", "1,,2", {"angle": "90"}),
+    ],
+)
+def test_pdf_page_spec_errors_are_actionable(
+    client: TestClient,
+    endpoint: str,
+    pages: str,
+    extra_data: dict[str, str],
+):
+    pdf_bytes = _make_sample_pdf_bytes(["Page One"])
+    response = client.post(
+        endpoint,
+        files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+        data={"pages": pages, **extra_data},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Enter pages like 1-3, 5."
 
 
 def test_pdf_protect_and_unlock(client: TestClient):
@@ -431,6 +573,78 @@ def test_pdf_privacy_redactor_requires_consent_if_image_ocr_fails(
     assert continued.json()["stats"]["images_unchecked"] == 1
     assert "Image text may have been missed" in continued.json()["result"]["warning"]
     assert "Check every page" in continued.json()["result"]["warning"]
+
+
+def test_redaction_endpoint_offloads_processing_from_event_loop(monkeypatch):
+    worker_threads = []
+    stats = {
+        "emails": 0,
+        "phones": 0,
+        "cards_or_ids": 0,
+        "custom": 0,
+        "metadata_stripped": 0,
+        "images_unchecked": 0,
+        "image_pages": 0,
+    }
+
+    async def fake_read_pdf_upload(_file):
+        return b"pdf", "sample"
+
+    def fake_redact(*_args, **_kwargs):
+        worker_threads.append(threading.get_ident())
+        return b"redacted pdf", stats
+
+    monkeypatch.setattr(main_module, "_read_pdf_upload", fake_read_pdf_upload)
+    monkeypatch.setattr(main_module, "redact_pii_pdf", fake_redact)
+    monkeypatch.setattr(
+        main_module,
+        "_store_ready_result",
+        lambda _data, _name, extra: {"result": {}, "stats": extra},
+    )
+
+    async def run_endpoint():
+        event_loop_thread = threading.get_ident()
+        await main_module.api_redact_pii(
+            file=None,
+            strip_metadata=True,
+            custom_terms="",
+            allow_unchecked_images=False,
+        )
+        return event_loop_thread
+
+    event_loop_thread = asyncio.run(run_endpoint())
+
+    assert len(worker_threads) == 1
+    assert worker_threads[0] != event_loop_thread
+
+
+def test_redaction_api_rejects_pdfs_above_page_limit(client: TestClient):
+    with fitz.open() as pdf:
+        for _ in range(26):
+            pdf.new_page()
+        source = pdf.tobytes()
+
+    response = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("large-report.pdf", source, "application/pdf")},
+    )
+
+    assert response.status_code == 400
+    assert "up to 25 pages" in response.json()["detail"]
+
+
+def test_redaction_api_accepts_pdfs_at_page_limit(client: TestClient):
+    with fitz.open() as pdf:
+        for _ in range(25):
+            pdf.new_page()
+        source = pdf.tobytes()
+
+    response = client.post(
+        "/pdf/redact-pii",
+        files={"file": ("report.pdf", source, "application/pdf")},
+    )
+
+    assert response.status_code == 200
 
 
 def test_pdf_privacy_redactor_ocr_redacts_matches_in_images(client: TestClient, monkeypatch):

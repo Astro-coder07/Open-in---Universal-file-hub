@@ -63,8 +63,17 @@ def _docx_to_html(data: bytes) -> bytes:
     return fidelity.docx_to_html(data)
 
 
-def _docx_to_pdf(data: bytes, warning_callback=None) -> bytes:
-    return fidelity.docx_to_pdf(data, _PDF_CSS, warning_callback=warning_callback)
+def _docx_to_pdf(
+    data: bytes,
+    warning_callback=None,
+    processing_started_callback=None,
+) -> bytes:
+    return fidelity.docx_to_pdf(
+        data,
+        _PDF_CSS,
+        warning_callback=warning_callback,
+        processing_started_callback=processing_started_callback,
+    )
 
 
 def _md_to_html(data: bytes) -> bytes:
@@ -110,19 +119,8 @@ td, th { border: 1px solid #cccccc; padding: 5px 8px; text-align: left; }
 
 
 def _html_str_to_pdf(html_str: str) -> bytes:
-    buf = BytesIO()
-    writer = fitz.DocumentWriter(buf)
-    story = fitz.Story(html=html_str, user_css=_PDF_CSS)
-    mediabox = fitz.paper_rect("a4")
-    where = mediabox + (50, 50, -50, -50)
-    more = True
-    while more:
-        dev = writer.begin_page(mediabox)
-        more, _ = story.place(where)
-        story.draw(dev)
-        writer.end_page()
-    writer.close()
-    return buf.getvalue()
+    docx = fidelity.html_to_docx(html_str.encode("utf-8"))
+    return fidelity.docx_to_pdf(docx, _PDF_CSS)
 
 
 def _html_to_pdf(data: bytes) -> bytes:
@@ -239,7 +237,14 @@ _DIRECT_CONVERTERS = {
 }
 
 
-def convert_file(data: bytes, src_type: str, dst_type: str, *, warning_callback=None) -> bytes:
+def convert_file(
+    data: bytes,
+    src_type: str,
+    dst_type: str,
+    *,
+    warning_callback=None,
+    processing_started_callback=None,
+) -> bytes:
     """Convert file bytes from src_type to dst_type, chaining up to 2 steps if needed."""
     path = find_conversion_path(src_type, dst_type, max_steps=2)
     if not path:
@@ -251,8 +256,12 @@ def convert_file(data: bytes, src_type: str, dst_type: str, *, warning_callback=
         fn = _DIRECT_CONVERTERS.get(step)
         if not fn:
             raise ValueError(f"Missing converter for step {step[0]} -> {step[1]}")
-        if step == ("docx", "pdf") and warning_callback:
-            current_data = fn(current_data, warning_callback=warning_callback)
+        if step == ("docx", "pdf"):
+            current_data = fn(
+                current_data,
+                warning_callback=warning_callback,
+                processing_started_callback=processing_started_callback,
+            )
         else:
             current_data = fn(current_data)
     return current_data

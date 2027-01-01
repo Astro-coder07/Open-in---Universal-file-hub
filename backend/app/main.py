@@ -16,7 +16,7 @@ from .ai_provider import AIProviderError, build_prompt, generate
 from .config import settings
 from .detector import detect_file_type
 from .graph import find_conversion_path, get_options_for_type
-from .jobs import JobRecord, job_manager, safe_basename
+from .jobs import EXPIRED_FILE_MESSAGE, JobRecord, job_manager, safe_basename
 from .pdf_validation import PDFOpenError, open_pdf_checked
 from .pdf_tools import (
     add_page_numbers,
@@ -85,6 +85,7 @@ async def rate_limit_middleware(request: Request, call_next):
     ):
         return await call_next(request)
 
+    # Uvicorn resolves forwarded addresses only from configured trusted proxies.
     client_ip = request.client.host if request.client else "unknown"
     now = time.time()
     window = [t for t in _rate_buckets[client_ip] if now - t < 60]
@@ -156,7 +157,7 @@ async def analyze_file(file: UploadFile = File(...)):
 async def start_convert(req: ConvertRequest):
     src = job_manager.get_file(req.file_id)
     if not src:
-        raise HTTPException(status_code=404, detail="File not found or expired.")
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     if src.file_type == "pdf":
         _validate_saved_pdf(src.path)
     if not find_conversion_path(src.file_type, req.to):
@@ -169,7 +170,7 @@ async def start_convert(req: ConvertRequest):
 async def start_compress(req: CompressRequest):
     src = job_manager.get_file(req.file_id)
     if not src:
-        raise HTTPException(status_code=404, detail="File not found or expired.")
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     if src.file_type == "pdf":
         _validate_saved_pdf(src.path)
     job = job_manager.create_compress_job(req.file_id, req.level, req.target_kb)
@@ -180,15 +181,19 @@ async def start_compress(req: CompressRequest):
 async def get_job(job_id: str):
     data = job_manager.get_job_dict(job_id)
     if not data:
-        raise HTTPException(status_code=404, detail="Job not found or expired.")
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     return data
 
 
 @app.get("/download/{job_id}")
 async def download_job(job_id: str):
     job = job_manager.jobs.get(job_id)
-    if not job or job.status != "done" or not job.result_path or not os.path.exists(job.result_path):
-        raise HTTPException(status_code=404, detail="Result not ready or expired.")
+    if not job:
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
+    if job.status != "done":
+        raise HTTPException(status_code=404, detail="Result is not ready yet.")
+    if not job.result_path or not os.path.exists(job.result_path):
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     return FileResponse(path=job.result_path, filename=job.result_name)
 
 
@@ -196,7 +201,7 @@ async def download_job(job_id: str):
 async def download_uploaded_file(file_id: str):
     src = job_manager.get_file(file_id)
     if not src or not os.path.exists(src.path):
-        raise HTTPException(status_code=404, detail="File is no longer available.")
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     return FileResponse(path=src.path, filename=src.name)
 
 
@@ -207,7 +212,7 @@ async def view_pdf_page(file_id: str, page: int, zoom: float = 1.0):
 
     src = job_manager.get_file(file_id)
     if not src or not os.path.exists(src.path):
-        raise HTTPException(status_code=404, detail="File is no longer available.")
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     if src.file_type != "pdf":
         raise HTTPException(status_code=415, detail="Choose a PDF file.")
     try:
@@ -221,7 +226,7 @@ async def view_pdf_page(file_id: str, page: int, zoom: float = 1.0):
 async def get_file_text(file_id: str):
     src = job_manager.get_file(file_id)
     if not src or not os.path.exists(src.path):
-        raise HTTPException(status_code=404, detail="File not found or expired.")
+        raise HTTPException(status_code=404, detail=EXPIRED_FILE_MESSAGE)
     with open(src.path, "rb") as f:
         data = f.read()
     try:
@@ -464,7 +469,8 @@ async def api_redact_pii(
     data, base = await _read_pdf_upload(file)
     terms = [t.strip() for t in custom_terms.split(",") if t.strip()]
     try:
-        out_bytes, stats = redact_pii_pdf(
+        out_bytes, stats = await asyncio.to_thread(
+            redact_pii_pdf,
             data,
             strip_metadata=strip_metadata,
             custom_terms=terms,
