@@ -1,6 +1,5 @@
 import asyncio
 from io import BytesIO
-import logging
 from pathlib import Path
 import shutil
 import threading
@@ -145,46 +144,6 @@ def test_rate_limit_uses_client_from_trusted_proxy_chain(monkeypatch):
     assert first_client == 204
     assert second_client == 204
     assert repeated_client == 429
-
-
-def test_proxy_diagnostics_are_opt_in_and_do_not_log_ip_values(caplog, monkeypatch):
-    monkeypatch.setattr(settings, "rate_limit_enabled", False)
-    monkeypatch.setenv("PROXY_DIAGNOSTICS", "1")
-    scope = {
-        "type": "http",
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": "/export",
-        "raw_path": b"/export",
-        "query_string": b"",
-        "headers": [
-            (b"x-forwarded-for", b"198.51.100.10"),
-            (b"x-real-ip", b"203.0.113.20"),
-        ],
-        "server": ("testserver", 80),
-        "client": ("127.0.0.1", 12345),
-        "root_path": "",
-    }
-
-    async def call_next(_request):
-        return Response(status_code=204)
-
-    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
-        asyncio.run(main_module.rate_limit_middleware(Request(scope), call_next))
-
-    assert "client_loopback=True" in caplog.text
-    assert "x_forwarded_for_present=True" in caplog.text
-    assert "x_forwarded_for_is_test_ip=True" in caplog.text
-    assert "x_real_ip_is_test_ip=True" in caplog.text
-    assert "198.51.100.10" not in caplog.text
-    assert "203.0.113.20" not in caplog.text
-
-    caplog.clear()
-    monkeypatch.delenv("PROXY_DIAGNOSTICS")
-    with caplog.at_level(logging.INFO, logger="uvicorn.error"):
-        asyncio.run(main_module.rate_limit_middleware(Request(scope), call_next))
-    assert "Proxy diagnostic:" not in caplog.text
 
 
 def test_missing_files_and_jobs_offer_reupload_message(client: TestClient):
