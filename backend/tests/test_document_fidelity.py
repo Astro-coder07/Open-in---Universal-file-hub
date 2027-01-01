@@ -757,7 +757,13 @@ def test_libreoffice_conversion_is_serialized(monkeypatch):
         outputs = list(pool.map(lambda _: fidelity.docx_to_pdf(document, ""), range(2)))
 
     assert max_active == 1
-    assert all(output == rendered_pdf for output in outputs)
+    for output in outputs:
+        with fitz.open(stream=output, filetype="pdf") as actual:
+            assert actual[0].get_text("text").splitlines() == [
+                "Project Overview",
+                "This paragraph uses a smaller font.",
+                "An italic note.",
+            ]
 
 
 def test_docx_pdf_preserves_layout_with_libreoffice():
