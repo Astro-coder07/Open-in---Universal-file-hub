@@ -292,6 +292,31 @@ def test_pdf_split_rotate_watermark_and_numbers(client: TestClient):
     assert pn.status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "pages", "extra_data"),
+    [
+        ("/pdf/split", "abc", {}),
+        ("/pdf/split", "1,,2", {}),
+        ("/pdf/rotate", "abc", {"angle": "90"}),
+        ("/pdf/rotate", "1,,2", {"angle": "90"}),
+    ],
+)
+def test_pdf_page_spec_errors_are_actionable(
+    client: TestClient,
+    endpoint: str,
+    pages: str,
+    extra_data: dict[str, str],
+):
+    pdf_bytes = _make_sample_pdf_bytes(["Page One"])
+    response = client.post(
+        endpoint,
+        files={"file": ("doc.pdf", pdf_bytes, "application/pdf")},
+        data={"pages": pages, **extra_data},
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Enter pages like 1-3, 5."
+
+
 def test_pdf_protect_and_unlock(client: TestClient):
     import fitz
 

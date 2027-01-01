@@ -12,6 +12,8 @@ from .pdf_validation import open_pdf_checked
 from .text_utils import decode_text
 
 MAX_REDACTION_PDF_PAGES = 25
+_PAGE_SPEC_PATTERN = re.compile(r"^\d+(?:\s*-\s*\d+)?$")
+_PAGE_SPEC_HELP = "Enter pages like 1-3, 5."
 
 PII_PATTERNS: dict[str, re.Pattern[str]] = {
     "emails": re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
@@ -39,17 +41,25 @@ def _parse_page_spec(spec: str, total_pages: int) -> list[int]:
     for part in s.split(","):
         part = part.strip()
         if not part:
-            continue
+            raise ValueError(_PAGE_SPEC_HELP)
+        if not _PAGE_SPEC_PATTERN.fullmatch(part):
+            raise ValueError(_PAGE_SPEC_HELP)
         if "-" in part:
             bounds = part.split("-", 1)
-            start = max(1, int(bounds[0].strip()))
-            end = min(total_pages, int(bounds[1].strip()))
+            try:
+                start = max(1, int(bounds[0].strip()))
+                end = min(total_pages, int(bounds[1].strip()))
+            except ValueError as exc:
+                raise ValueError(_PAGE_SPEC_HELP) from exc
             for p in range(start, end + 1):
                 if (p - 1) not in seen:
                     seen.add(p - 1)
                     indices.append(p - 1)
         else:
-            p = int(part)
+            try:
+                p = int(part)
+            except ValueError as exc:
+                raise ValueError(_PAGE_SPEC_HELP) from exc
             if 1 <= p <= total_pages and (p - 1) not in seen:
                 seen.add(p - 1)
                 indices.append(p - 1)
