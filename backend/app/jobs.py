@@ -10,6 +10,12 @@ from .converters import convert_file
 from .compressor import compress_file
 
 
+def safe_basename(name: str | None, default: str = "file") -> str:
+    basename = (name or default).replace("\\", "/").rsplit("/", 1)[-1]
+    basename = "".join(char for char in basename if char.isprintable()).strip()
+    return basename if basename not in ("", ".", "..") else default
+
+
 @dataclass
 class StoredFile:
     file_id: str
@@ -39,7 +45,8 @@ class JobManager:
 
     def save_upload(self, data: bytes, name: str, file_type: str) -> StoredFile:
         file_id = uuid.uuid4().hex[:12]
-        path = os.path.join(settings.storage_dir, f"{file_id}_{os.path.basename(name)}")
+        name = safe_basename(name, "uploaded_file")
+        path = os.path.join(settings.storage_dir, f"{file_id}_{name}")
         with open(path, "wb") as f:
             f.write(data)
         record = StoredFile(
