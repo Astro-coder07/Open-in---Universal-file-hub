@@ -17,6 +17,7 @@ from .config import settings
 from .detector import detect_file_type
 from .graph import find_conversion_path, get_options_for_type
 from .jobs import JobRecord, job_manager, safe_basename
+from .pdf_validation import PDFOpenError, open_pdf_checked
 from .pdf_tools import (
     add_page_numbers,
     compare_documents,
@@ -29,6 +30,7 @@ from .pdf_tools import (
     unlock_pdf,
     watermark_pdf,
 )
+from .text_utils import decode_text
 
 # Simple in-memory per-IP rate limiter
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
@@ -132,6 +134,12 @@ async def analyze_file(file: UploadFile = File(...)):
     file_type = detect_file_type(data, filename)
     if file_type == "unknown":
         raise HTTPException(status_code=415, detail="Unsupported or unrecognized file type.")
+    if file_type == "pdf":
+        try:
+            with open_pdf_checked(data, allow_encrypted=True):
+                pass
+        except PDFOpenError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     saved = job_manager.save_upload(data, filename, file_type)
     return {
@@ -149,6 +157,8 @@ async def start_convert(req: ConvertRequest):
     src = job_manager.get_file(req.file_id)
     if not src:
         raise HTTPException(status_code=404, detail="File not found or expired.")
+    if src.file_type == "pdf":
+        _validate_saved_pdf(src.path)
     if not find_conversion_path(src.file_type, req.to):
         raise HTTPException(status_code=400, detail=f"Cannot convert {src.file_type} to {req.to}.")
     job = job_manager.create_convert_job(req.file_id, req.to)
@@ -160,6 +170,8 @@ async def start_compress(req: CompressRequest):
     src = job_manager.get_file(req.file_id)
     if not src:
         raise HTTPException(status_code=404, detail="File not found or expired.")
+    if src.file_type == "pdf":
+        _validate_saved_pdf(src.path)
     job = job_manager.create_compress_job(req.file_id, req.level, req.target_kb)
     return {"job_id": job.job_id, "status": job.status}
 
@@ -212,12 +224,16 @@ async def get_file_text(file_id: str):
         raise HTTPException(status_code=404, detail="File not found or expired.")
     with open(src.path, "rb") as f:
         data = f.read()
-    if src.file_type == "txt":
-        return {"text": data.decode("utf-8", errors="replace")}
-    from .converters import convert_file
     try:
+        if src.file_type == "txt":
+            return {"text": decode_text(data)}
+        from .converters import convert_file
         txt_bytes = convert_file(data, src.file_type, "txt")
-        return {"text": txt_bytes.decode("utf-8", errors="replace")}
+        return {"text": txt_bytes.decode("utf-8")}
+    except PDFOpenError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Cannot extract text from {src.file_type}: {exc}") from exc
 
@@ -289,8 +305,11 @@ async def merge_pdfs(files: list[UploadFile] = File(...)):
         )
         if detect_file_type(data, filename) != "pdf":
             raise HTTPException(status_code=415, detail=f"{filename} is not a valid PDF.")
-        with fitz.open(stream=data, filetype="pdf") as src:
-            merged.insert_pdf(src)
+        try:
+            with open_pdf_checked(data) as src:
+                merged.insert_pdf(src)
+        except PDFOpenError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     out_bytes = merged.tobytes(garbage=3, deflate=True)
     merged.close()
@@ -351,11 +370,30 @@ def _store_ready_result(out_bytes: bytes, out_name: str, extra: dict[str, Any] |
     return res
 
 
-async def _read_pdf_upload(file: UploadFile) -> tuple[bytes, str]:
+def _validate_saved_pdf(path: str) -> None:
+    with open(path, "rb") as source:
+        data = source.read()
+    try:
+        with open_pdf_checked(data):
+            pass
+    except PDFOpenError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _read_pdf_upload(
+    file: UploadFile,
+    *,
+    allow_encrypted: bool = False,
+) -> tuple[bytes, str]:
     data = await _read_limited_upload(file, error_detail="File exceeds 100 MB limit.")
     filename = safe_basename(file.filename, "document.pdf")
     if detect_file_type(data, filename) != "pdf":
         raise HTTPException(status_code=415, detail="Please upload a valid PDF file.")
+    try:
+        with open_pdf_checked(data, allow_encrypted=allow_encrypted):
+            pass
+    except PDFOpenError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     base = filename.rsplit(".", 1)[0] if "." in filename else filename
     base = safe_basename(base, "document")
     return data, base
@@ -408,7 +446,7 @@ async def api_protect_pdf(file: UploadFile = File(...), password: str = Form(...
 
 @app.post("/pdf/unlock")
 async def api_unlock_pdf(file: UploadFile = File(...), password: str = Form(...)):
-    data, base = await _read_pdf_upload(file)
+    data, base = await _read_pdf_upload(file, allow_encrypted=True)
     try:
         out_bytes = unlock_pdf(data, password)
         return _store_ready_result(out_bytes, f"{base}_unlocked.pdf")
@@ -421,11 +459,26 @@ async def api_redact_pii(
     file: UploadFile = File(...),
     strip_metadata: bool = Form(True),
     custom_terms: str = Form(""),
+    allow_unchecked_images: bool = Form(False),
 ):
     data, base = await _read_pdf_upload(file)
     terms = [t.strip() for t in custom_terms.split(",") if t.strip()]
-    out_bytes, stats = redact_pii_pdf(data, strip_metadata=strip_metadata, custom_terms=terms)
-    return _store_ready_result(out_bytes, f"{base}_redacted.pdf", extra=stats)
+    try:
+        out_bytes, stats = redact_pii_pdf(
+            data,
+            strip_metadata=strip_metadata,
+            custom_terms=terms,
+            allow_unchecked_images=allow_unchecked_images,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    result = _store_ready_result(out_bytes, f"{base}_redacted.pdf", extra=stats)
+    if stats["image_pages"]:
+        result["result"]["warning"] = (
+            f"{stats['image_pages']} page(s) contain images. Image text may have been missed, "
+            "even if OCR ran successfully. Check every page before sharing."
+        )
+    return result
 
 
 @app.post("/images-to-pdf")
@@ -454,7 +507,15 @@ async def api_compare_documents(file_a: UploadFile = File(...), file_b: UploadFi
     if type_a == "unknown" or type_b == "unknown":
         raise HTTPException(status_code=415, detail="Unsupported file type for comparison.")
     try:
+        if type_a == "pdf":
+            with open_pdf_checked(data_a):
+                pass
+        if type_b == "pdf":
+            with open_pdf_checked(data_b):
+                pass
         return compare_documents(data_a, type_a, data_b, type_b)
+    except PDFOpenError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Comparison failed: {exc}") from exc
 

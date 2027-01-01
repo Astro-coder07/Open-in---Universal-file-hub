@@ -11,6 +11,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     tesseract-ocr \
     ffmpeg \
+    libreoffice-writer \
+    fonts-liberation \
+    fonts-crosextra-carlito \
+    fonts-crosextra-caladea \
+    fonts-noto-core \
     && rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt

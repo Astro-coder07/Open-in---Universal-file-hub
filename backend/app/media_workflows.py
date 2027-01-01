@@ -8,9 +8,13 @@ import fitz
 from PIL import Image
 from io import BytesIO
 
+from .pdf_validation import open_pdf_checked
+
 
 def render_pdf_page(path: str, page_number: int, zoom: float = 1.0) -> tuple[bytes, int]:
-    with fitz.open(path) as doc:
+    with open(path, "rb") as source:
+        data = source.read()
+    with open_pdf_checked(data) as doc:
         if not 1 <= page_number <= len(doc):
             raise ValueError("Page number is out of range.")
         page = doc[page_number - 1]
@@ -19,7 +23,7 @@ def render_pdf_page(path: str, page_number: int, zoom: float = 1.0) -> tuple[byt
 
 
 def pdf_previews(data: bytes) -> list[dict[str, str | int]]:
-    with fitz.open(stream=data, filetype="pdf") as doc:
+    with open_pdf_checked(data) as doc:
         if len(doc) > 100:
             raise ValueError("The visual editor supports up to 100 pages at a time.")
         previews = []
@@ -35,7 +39,7 @@ def arrange_pdf(data: bytes, order_json: str) -> bytes:
     order = json.loads(order_json)
     if not isinstance(order, list) or not order:
         raise ValueError("Keep at least one page.")
-    with fitz.open(stream=data, filetype="pdf") as source, fitz.open() as output:
+    with open_pdf_checked(data) as source, fitz.open() as output:
         for item in order:
             index = int(item["index"])
             rotation = int(item.get("rotation", 0))
@@ -49,7 +53,7 @@ def arrange_pdf(data: bytes, order_json: str) -> bytes:
 
 def ocr_markdown(data: bytes, filename: str) -> str:
     if filename.lower().endswith(".pdf"):
-        with fitz.open(stream=data, filetype="pdf") as doc:
+        with open_pdf_checked(data) as doc:
             if len(doc) > 30:
                 raise ValueError("OCR supports up to 30 PDF pages at a time.")
             images = [page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False).tobytes("png") for page in doc]

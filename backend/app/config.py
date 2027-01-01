@@ -18,7 +18,7 @@ class Settings(BaseSettings):
         default=60,
         validation_alias=AliasChoices("RATE_LIMIT_PER_MINUTE", "OPENIN_RATE_LIMIT_PER_MINUTE"),
     )
-    job_timeout_seconds: float = 60.0
+    job_timeout_seconds: float = 120.0
     redis_url: str | None = None  # optional; falls back to in-memory queue
 
     class Config:
