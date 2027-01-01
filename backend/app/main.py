@@ -1,4 +1,6 @@
 import asyncio
+import ipaddress
+import logging
 import os
 import time
 from collections import defaultdict
@@ -35,6 +37,41 @@ from .text_utils import decode_text
 # Simple in-memory per-IP rate limiter
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
 _background_slots = asyncio.Semaphore(1)
+_logger = logging.getLogger(__name__)
+_PROXY_TEST_IPS = frozenset(("198.51.100.10", "203.0.113.20"))
+
+
+def _contains_proxy_test_ip(value: str | None) -> bool:
+    return any(part.strip() in _PROXY_TEST_IPS for part in (value or "").split(","))
+
+
+def _log_proxy_diagnostic(request: Request) -> None:
+    if (
+        os.getenv("PROXY_DIAGNOSTICS") != "1"
+        or request.method != "POST"
+        or request.url.path != "/export"
+    ):
+        return
+
+    client_host = request.client.host if request.client else ""
+    try:
+        client_is_loopback = ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        client_is_loopback = False
+
+    forwarded_for = request.headers.get("x-forwarded-for")
+    real_ip = request.headers.get("x-real-ip")
+    _logger.info(
+        "Proxy diagnostic: client_loopback=%s client_is_test_ip=%s "
+        "x_forwarded_for_present=%s x_forwarded_for_is_test_ip=%s "
+        "x_real_ip_present=%s x_real_ip_is_test_ip=%s",
+        client_is_loopback,
+        client_host in _PROXY_TEST_IPS,
+        bool(forwarded_for),
+        _contains_proxy_test_ip(forwarded_for),
+        bool(real_ip),
+        _contains_proxy_test_ip(real_ip),
+    )
 
 
 async def _read_limited_upload(
@@ -77,6 +114,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
+    _log_proxy_diagnostic(request)
     if not settings.rate_limit_enabled:
         return await call_next(request)
     # Exempt polling and health endpoints from strict rate limiting
